@@ -43,6 +43,33 @@ term.focus();
 // reporting (tmux) still get the right click.
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('focus', () => (findBox.hidden ? term : findInput).focus());
+// DEBUG(focus): event log, shown on every focus. Read it after the click that unfreezes the window.
+// "native-focus" comes from main.rs; "frames resumed" is a gap in animation frames (= nothing was drawn).
+// Dev builds only.
+invoke('dev').then((dev) => {
+  if (!dev) return;
+  const focusLog = [];
+  window.__log = (s) => { focusLog.push([performance.now(), s]); if (focusLog.length > 12) focusLog.shift(); };
+  for (const ev of ['focus', 'blur', 'pointerdown', 'keydown']) window.addEventListener(ev, () => window.__log(ev), true);
+  document.addEventListener('visibilitychange', () => window.__log(`vis:${document.visibilityState}`));
+  term.textarea.addEventListener('focus', () => window.__log('xterm-focus'));
+  term.textarea.addEventListener('blur', () => window.__log('xterm-blur'));
+  let lastFrame = performance.now();
+  (function frame(t) {
+    if (t - lastFrame > 250) window.__log(`frames resumed after ${Math.round(t - lastFrame)}ms`);
+    lastFrame = t;
+    requestAnimationFrame(frame);
+  })(lastFrame);
+  window.addEventListener('focus', () => setTimeout(() => {
+    const now = performance.now();
+    // collapse keydown runs so typing doesn't push everything else out
+    statusBar.textContent = focusLog.filter((e, i) => !(e[1] === 'keydown' && focusLog[i + 1]?.[1] === 'keydown'))
+      .map(([t, s]) => `${s} ${((t - now) / 1000).toFixed(1)}s`).join(' · ');
+    statusBar.style.whiteSpace = 'normal';
+    statusBar.hidden = false;
+    setTimeout(() => { statusBar.hidden = true; }, 20000);
+  }, 500));
+}, () => {});
 
 // Cmd-F: find in scrollback. Enter / Shift-Enter step through matches, Esc closes.
 const search = new SearchAddon.SearchAddon();

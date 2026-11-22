@@ -3,11 +3,18 @@
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
 ## 2026-11-19: Cmd-Tab focus
-- Switching back with Cmd-Tab sometimes left the terminal unfocused. wry makes the WKWebView first
-  responder only when the window is created, and the JS `window` focus handler can only run if WebKit gets
-  focus. `refocus_webview` (`main.rs`) makes the web view first responder again on every `Focused(true)`
-  unless it already is.
-- Verified: builds. The intermittent case wasn't reproduced; needs checking in the app (user).
+- Switching back with Cmd-Tab sometimes left the window frozen: hollow cursor (xterm's last frame before
+  losing focus), typing reached the shell but nothing (xterm or plain DOM) was drawn until a click.
+  Suspected: WebKit not resuming rendering on reactivation. Ruled out: Claude Code not redrawing after a
+  focus-out report (a fake `ESC[O` via `tmux send-keys -H` left it redrawing fine).
+- `refocus_webview` (`main.rs`): makes the WKWebView first responder again on `Focused(true)`, since
+  wry only does it at creation. Not yet seen to be needed (the one logged case had it already).
+- Gotcha: Tauri's `eval` from inside a `with_webview` callback deadlocks the main thread (the window store
+  is locked); call `evaluateJavaScript:` on the WKWebView directly.
+- Verified: builds, no hang at launch. The bug is intermittent and not yet reproduced with the fix.
+  `DEBUG(focus)` event log in `renderer.js` / `main.rs`, dev builds only (`npm start`): after a
+  freeze, click and read the bottom-left box (`vis:hidden` or a long `frames resumed after` = WebKit stopped
+  drawing).
 
 ## 2026-11-18: Cmd-click opens plain URLs
 - Only OSC 8 hyperlinks were clickable (mostly emitted by the removed `mdv`), so URLs printed as plain text

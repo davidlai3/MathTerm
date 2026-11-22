@@ -146,6 +146,14 @@ fn refocus_webview(window: &tauri::Window) {
         let view = wv.inner() as *mut AnyObject;
         let win = wv.ns_window() as *mut AnyObject;
         let fr: *mut AnyObject = objc2::msg_send![&*win, firstResponder];
+        // DEBUG(focus), dev builds: report what held first responder to the page's event log. Straight to
+        // WebKit: Tauri's eval from inside with_webview deadlocks (window store already locked).
+        if cfg!(debug_assertions) {
+            let had = if fr.is_null() { "nil".into() } else { (*fr).class().name().to_string_lossy().into_owned() };
+            let msg = format!("native-focus fr={had}{}", if fr == view { "" } else { " (refocused)" });
+            let js = objc2_foundation::NSString::from_str(&format!("window.__log?.({msg:?})"));
+            let _: () = objc2::msg_send![&*view, evaluateJavaScript: &*js, completionHandler: std::ptr::null::<AnyObject>()];
+        }
         if fr != view {
             let _: bool = objc2::msg_send![&*win, makeFirstResponder: view];
         }
