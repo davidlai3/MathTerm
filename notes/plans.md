@@ -77,3 +77,19 @@ The mode exists (see [auto-detect.md](auto-detect.md)). Still to do:
 2. **Selection / copy.** Copying a math region yields spaces. Could put the LaTeX source on the clipboard.
 3. Later: tabs/splits.
 4. Linux support: see [cross-platform.md](cross-platform.md).
+
+## Ideas (undecided)
+
+- **PDF viewer pane.** Show a PDF beside the shell, reloaded whenever the file changes. The use case is
+  `nvim hw7.tex` + `latexmk -pvc` with the PDF next to it (the same assumption behind the `*.tex` default in
+  `autoDetectIgnore`), replacing VimTeX + Skim. Open question: worth it at all? It's a second feature next to
+  auto-detect, and `open -a Skim foo.pdf` already covers most of it.
+  - *Rendering:* an `<iframe>` on `convertFileSrc(path)` (Tauri asset protocol) gets WKWebView's built-in
+    PDFKit viewer for almost no code, but it's macOS only: WebKitGTK has no PDF viewer (see
+    [cross-platform.md](cross-platform.md)). pdf.js (a few MB) works everywhere and allows reloading while
+    keeping the scroll position, search, and SyncTeX jumps.
+  - *Trigger:* a custom OSC sequence, so `mathterm-open foo.pdf` is a tiny script that prints it (works
+    over ssh only if the file is sent too), or a CLI that talks to the running app (single-instance plugin
+    or socket).
+  - *Needs:* the asset protocol enabled and scoped (`app.security.assetProtocol` in `tauri.conf.json`, plus the `protocol-asset` Cargo feature), a file watcher (Rust `notify` or
+    polling mtime), and a split layout (overlaps with "tabs/splits" above).
