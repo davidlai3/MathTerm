@@ -2,6 +2,14 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-11-24: wrapped display math is full size in nvim
+- A long `$$..$$` line wrapped by nvim (with `number`) rendered one row tall: the line number counted as text
+  beside the math, so the line was reflowed. The gutter no longer counts (`alone` in `findIn`), so the math
+  takes all its rows plus blank neighbors and is centered. `centerDisplay` also used `pad` without the
+  pane's left column for wrapped matches.
+- Open: in a short file, nvim's `~` rows count as unnumbered, so wraps aren't detected and such a line stays source.
+- Verified: `npm test` (44 pass, 4 todo; new test fails without the fix) and a shot of nvim.
+
 ## 2026-11-22: windows open at 80x25 cells
 - Launch and Cmd-N used a fixed 900x600 window (Cmd-N copied the current window's size). Now every new
   window is sized to 80x25 cells, like iTerm's default profile; config `columns` / `rows` override it.

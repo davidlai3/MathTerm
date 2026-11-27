@@ -300,3 +300,11 @@ test('code block without fences (shared background) is skipped', { todo: 'plans.
   const bg = '\x1b[48;5;236m';
   assert.deepEqual(await setup().screen([`${bg}echo $PATH$ ok\x1b[0m`, `${bg}x=$y$\x1b[0m`]), []);
 });
+
+test('wrapped display math alone on an nvim-numbered line gets its full rows and the blank lines', async () => {
+  const a = '$$i \\text{ recurrent} \\iff \\sum_{n=0}^{\\infty} P_{ii}^{(n)} = \\infty \\qquad\\';
+  const z = 'qquad i \\text{ transient} \\iff \\sum_{n=0}^{\\infty} P_{ii}^{(n)} < \\infty$$';
+  const [f] = await setup().screen(['  1 Theorem', '  2 ', `  3 ${a}`, `    ${z}`, '  4 ', '  5 Proof', '  6 x']);
+  assert.equal(f.reflow, undefined);
+  assert.deepEqual([f.y, f.rows, f.top, f.span, f.x0, f.x1, f.centered], [2, 2, 1, 4, 4, 80, true]);
+});

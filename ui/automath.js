@@ -315,7 +315,8 @@ function findIn(xa, xb, cursorRow) {
       const c = b.getLine(b.viewportY + gRow[i0 + (display ? 2 : 1)])?.getCell(gCol[i0 + (display ? 2 : 1)]);
       ms.push({ i0, i1, r0, r1, x0, x1, tex, display, c });
     }
-    const alone = ms.length === 1 && !gText.slice(0, ms[0].i0).trim() && !gText.slice(ms[0].i1).trim();
+    const g = gut[y + 1] ?? 0; // nvim wrap: the line number isn't text beside the math, and stays visible
+    const alone = ms.length === 1 && !gText.slice(g, ms[0].i0).trim() && !gText.slice(ms[0].i1).trim();
     if (yEnd > y && ms.length && !alone) {
       // A wrapped line with math and text: typeset as one flow over all its rows (see makeReflow), so math
       // straddling the edge renders and the text after it re-wraps. Editing it shows the whole line's source.
@@ -324,7 +325,7 @@ function findIn(xa, xb, cursorRow) {
       for (const m of ms) {
         if (m.r0 === m.r1) found.push({ y: m.r0, rows: 1, x0: m.x0, x1: m.x1, tex: m.tex, display: m.display, c: m.c });
         // wrapped across rows alone: nothing else shares those rows, so covering them full-width is safe
-        else found.push({ y: m.r0, rows: m.r1 - m.r0 + 1, x0: xa, x1: xb, pad: m.x0 - xa, wrapped: true,
+        else found.push({ y: m.r0, rows: m.r1 - m.r0 + 1, x0: xa + g, x1: xb, pad: m.x0 - xa - g, wrapped: true,
           tex: m.tex, display: m.display, c: m.c });
       }
     }
@@ -378,7 +379,7 @@ function centerDisplay(found) {
   const b = term.buffer.active;
   for (const f of found) {
     if (!f.display) continue;
-    const src0 = f.wrapped ? f.pad : f.x0; // wrapped lines already span the row; their source starts at pad
+    const src0 = f.x0 + (f.wrapped ? f.pad : 0); // wrapped lines already span the row; their source starts at pad
     let gutter = 0, ok = true;
     for (let y = f.top; ok && y < f.top + f.span; y++) {
       const line = b.getLine(b.viewportY + y);
