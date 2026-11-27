@@ -206,7 +206,26 @@ Promise.all([
   invoke('config').then(applyConfig, () => applyConfig('')),
   // this window's shell only (a global `listen` would also get other windows' output)
   window.__TAURI__.webviewWindow.getCurrentWebviewWindow().listen('pty', (e) => { record(e.payload); term.write(e.payload); }),
-]).then(() => invoke('start', { cols: term.cols, rows: term.rows }));
+]).then(sizeToCells).then(() => invoke('start', { cols: term.cols, rows: term.rows }));
+
+// New windows (launch, Cmd-N) open at 80x25 cells like iTerm's default profile; config "columns" / "rows".
+// Grows or shrinks by whole cells from the current size, so fit lands on the target whatever the font.
+// ponytail: carries over fit's leftover (< 1 cell), which can rarely give one extra column/row.
+async function sizeToCells() {
+  const [cw, ch] = cellSize();
+  const w = Math.ceil(innerWidth + ((config.columns || 80) - term.cols) * cw);
+  const h = Math.ceil(innerHeight + ((config.rows || 25) - term.rows) * ch);
+  const setSize = async (sw, sh) => {
+    const resized = new Promise((r) => { addEventListener('resize', r, { once: true }); setTimeout(r, 300); });
+    await window.__TAURI__.webviewWindow.getCurrentWebviewWindow().setSize(new window.__TAURI__.dpi.LogicalSize(sw, sh));
+    await resized;
+  };
+  if (w === innerWidth && h === innerHeight) return;
+  await setSize(w, h);
+  // setSize's height includes the title bar here (page came out 32px short), so make up the difference
+  if (innerWidth !== w || innerHeight !== h) await setSize(2 * w - innerWidth, 2 * h - innerHeight);
+  fit.fit();
+}
 
 // KaTeX's @font-face fonts load lazily on first use, so the first measurements would use fallback glyphs
 // (WebKit here never fires `loadingdone` either). Load them all up front; measuring code waits on this.

@@ -2,6 +2,16 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-11-22: windows open at 80x25 cells
+- Launch and Cmd-N used a fixed 900x600 window (Cmd-N copied the current window's size). Now every new
+  window is sized to 80x25 cells, like iTerm's default profile; config `columns` / `rows` override it.
+  `sizeToCells` (`renderer.js`) grows or shrinks the window by whole cells after the config (font) is
+  applied and before `start`, so the shell starts at the final size. Needs `core:window:allow-set-size`.
+- Gotcha: Tauri's `setSize` came out 32px short in height (title bar counted), so a second pass adds the
+  difference. Default window size is now 700x430, close to 80x25 at 14px Menlo, so the jump is small.
+- Verified in shot mode: `stty size` gives 25 80 by default, and 30 100 with fontSize 19, lineHeight 1.4,
+  columns 100, rows 30. Cmd-N runs the same code but wasn't pressed.
+
 ## 2026-11-19: Cmd-Tab focus
 - Switching back with Cmd-Tab sometimes left the window frozen: hollow cursor (xterm's last frame before
   losing focus), typing reached the shell but nothing (xterm or plain DOM) was drawn until a click.

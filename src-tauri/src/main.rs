@@ -167,10 +167,9 @@ fn new_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     let label = format!("w{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let pos = window.outer_position().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
-    let size = window.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
     tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
         .title("mathterm")
-        .inner_size(size.width, size.height)
+        .inner_size(700.0, 430.0) // as in tauri.conf.json; the page then sizes it to 80x25 cells
         .position(pos.x + 24.0, pos.y + 24.0)
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled) // as in tauri.conf.json
         .build()
