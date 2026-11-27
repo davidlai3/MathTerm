@@ -8,6 +8,7 @@ npm start          # tauri dev: build + run
 npm run app        # release .app, installed to /Applications
 npm run shot       # launch, `cat demo.md`, screenshot just the window to shot.png, quit
 npm run shot:docs  # nvim on demo.md at 900x700, saved as docs/nvim.png for the README
+npm run shot:code  # nvim on demo.py at 900x700, saved as docs/code.png for the README
 npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
 ```
 

@@ -2,6 +2,9 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-11-27: README screenshot of math in code comments
+- `docs/code.png`: nvim on `demo.py` (LaTeX in Python comments), made by `npm run shot:code`.
+
 ## 2026-11-24: wrapped display math is full size in nvim
 - A long `$$..$$` line wrapped by nvim (with `number`) rendered one row tall: the line number counted as text
   beside the math, so the line was reflowed. The gutter no longer counts (`alone` in `findIn`), so the math

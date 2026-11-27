@@ -26,6 +26,8 @@ math over the cells where the source sits, in the source's own colors.
 
 ![nvim editing a markdown file in mathterm: the math is typeset in place, the cursor line shows its source](docs/nvim.png)
 
+![A Python file in nvim: LaTeX in code comments is typeset in place, in the comment color](docs/code.png)
+
 Cmd-Shift-M toggles detection.
 
 ## Install
