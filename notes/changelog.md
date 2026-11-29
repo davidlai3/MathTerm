@@ -2,6 +2,10 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-11-28: `npm run app` moves the bundle instead of copying it
+- The copy left in `src-tauri/target/release/bundle/macos/` has the same bundle ID, so Launch Services could
+  start it instead of `/Applications/mathterm.app`, and the Dock showed it as a second, unpinned icon.
+
 ## 2026-11-27: README screenshot of math in code comments
 - `docs/code.png`: nvim on `demo.py` (LaTeX in Python comments), made by `npm run shot:code`.
 

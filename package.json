@@ -6,7 +6,7 @@
   "scripts": {
     "start": "tauri dev",
     "test": "node --test test/",
-    "app": "tauri build && rm -rf /Applications/mathterm.app && cp -R src-tauri/target/release/bundle/macos/mathterm.app /Applications/",
+    "app": "tauri build && rm -rf /Applications/mathterm.app && mv src-tauri/target/release/bundle/macos/mathterm.app /Applications/",
     "vendor": "mkdir -p ui/vendor && cp node_modules/@xterm/xterm/lib/xterm.js node_modules/@xterm/xterm/css/xterm.css node_modules/@xterm/addon-fit/lib/addon-fit.js node_modules/@xterm/addon-search/lib/addon-search.js node_modules/@xterm/addon-web-links/lib/addon-web-links.js node_modules/@xterm/addon-webgl/lib/addon-webgl.js node_modules/katex/dist/katex.min.js node_modules/katex/dist/katex.min.css ui/vendor/ && cp -R node_modules/katex/dist/fonts ui/vendor/",
     "postinstall": "npm run vendor",
     "shot": "MATHTERM_SHOT=$PWD/shot.png MATHTERM_INIT=\"clear; cat $PWD/demo.md; touch \\$MATHTERM_SHOT.ready\" tauri dev",
