@@ -27,12 +27,16 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
   with inline allowed `INLINE_OVERFLOW`.
 - Skipped: the cursor row, and any block containing it (so you can edit the source); rows inside ``` fences
   (tracked from the top of the viewport); matches inside `inline code` (odd backtick count before them);
-  cells marked `raw`; anything KaTeX fails to parse; matches crossing `│` (editor splits).
+  cells marked `raw`; anything KaTeX fails to parse (after one retry with `\<digit>` as `\\<digit>`: markdown
+  renderers like Claude Code's print a matrix's `\\` row break as `\`); matches crossing `│` (editor splits).
 - **Ignore list** (`autoDetectIgnore`, default `*.tex`, `*.sty`, `*.cls`): detection pauses while the
   foreground program's command line, or the window title, has an argument whose basename matches a glob.
   The terminal can't see which file an editor has open, so it asks: the Rust `foreground` command gets the
   pty's foreground process group (`process_group_leader`) and runs `ps -ww -o args=` only when that pid
   changes. The frontend polls every 500ms. The title covers nvim's `:e` to another file when `set title` is on.
+  Inside tmux the foreground is `tmux attach`, so `foreground` asks tmux (`list-clients`, matched on the pty's
+  tty) for this client's active pane tty and reports that tty's foreground process group from `ps`. That runs on
+  every poll while tmux is in front. Only the default tmux socket is checked, not `-L` / `-S`.
   Limits: a file opened later without `set title` isn't seen. Output already printed (e.g. `cat x.tex`) is
   rendered again once the shell is back in the foreground. It pauses the whole screen, not regions.
 - Overlays are keyed by position + tex + colors + cell size and diffed each scan. KaTeX HTML is cached by

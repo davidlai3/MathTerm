@@ -131,10 +131,17 @@ function rowCells(line, xa = 0, xb = term.cols) {
 function katexHtml(tex, display) {
   const key = `${display}|${tex}`;
   if (!htmlCache.has(key)) {
+    const render = (t) => katex.renderToString(t, { displayMode: display, throwOnError: true });
     try {
-      htmlCache.set(key, katex.renderToString(tex, { displayMode: display, throwOnError: true }));
+      htmlCache.set(key, render(tex));
     } catch {
-      htmlCache.set(key, null); // not valid LaTeX: leave the text alone
+      // Markdown renderers (Claude Code's) print a `\\` row break as `\`, so a matrix arrives as `0.4\0.2`.
+      // `\<digit>` is never valid LaTeX: retry with those as `\\`. Rows starting with a letter can't be told apart.
+      try {
+        htmlCache.set(key, /\\\d/.test(tex) ? render(tex.replace(/\\(?=\d)/g, '\\\\')) : null);
+      } catch {
+        htmlCache.set(key, null); // not valid LaTeX: leave the text alone
+      }
     }
   }
   return htmlCache.get(key);
@@ -242,8 +249,9 @@ function findIn(xa, xb, cursorRow) {
     if (FENCE.test(b.getLine(y)?.translateToString(true, xa, xb) ?? '')) fence0 = !fence0;
   }
   // Soft-wrapped continuation rows join without a space (a wrap can split a command: `\und` / `erbrace`).
+  // An nvim continuation row already had its gutter cut (`gut`), so it isn't cut by `start` again.
   const blockBody = (y, end, start) => rows.slice(y + 1, end)
-    .map((r, i) => (i && wrapped(y + 1 + i) ? '' : ' ') + r.text.slice(start)).join('').trim();
+    .map((r, i) => (i && wrapped(y + 1 + i) ? '' : ' ') + r.text.slice(gut[y + 1 + i] ? 0 : start)).join('').trim();
   // Multi-row $$ ... $$ / \[ ... \] blocks as openRow -> { end, start }. `$$` opens and closes alike, so when
   // a block's opening row has scrolled off (always possible on the alt screen), its closing `$$` at the top
   // would pair with the next block's opener and shift every pair below by one. So pair both ways (first

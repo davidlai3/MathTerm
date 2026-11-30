@@ -184,17 +184,51 @@ struct Foreground(Mutex<HashMap<String, (i32, String)>>); // window label -> (pi
 
 #[tauri::command]
 fn foreground(window: WebviewWindow, session: State<Session>, cache: State<Foreground>) -> String {
-    let pid = session.0.lock().unwrap().get(window.label()).and_then(|p| p.master.process_group_leader());
+    let (pid, tty) = match session.0.lock().unwrap().get(window.label()) {
+        Some(p) => (p.master.process_group_leader(), p.master.tty_name()),
+        None => (None, None),
+    };
     let Some(pid) = pid else {
         return String::new();
     };
-    let mut cache = cache.0.lock().unwrap();
-    let c = cache.entry(window.label().to_string()).or_default();
-    if c.0 != pid {
-        let out = std::process::Command::new("ps").args(["-ww", "-o", "args=", "-p", &pid.to_string()]).output();
-        *c = (pid, out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default());
+    let args = {
+        let mut cache = cache.0.lock().unwrap();
+        let c = cache.entry(window.label().to_string()).or_default();
+        if c.0 != pid {
+            *c = (pid, run("ps", &["-ww", "-o", "args=", "-p", &pid.to_string()]).unwrap_or_default());
+        }
+        c.1.clone()
+    };
+    // A tmux client: report what runs in its active pane instead (`tmux attach` names no file).
+    // ponytail: two subprocesses per poll while tmux is in front; default socket only (not `-L` / `-S`).
+    let is_tmux = args.split_whitespace().next().is_some_and(|a| a.rsplit('/').next() == Some("tmux"));
+    if let (true, Some(tty)) = (is_tmux, tty) {
+        if let Some(pane) = tmux_pane_args(&tty.to_string_lossy()) {
+            return pane;
+        }
     }
-    c.1.clone()
+    args
+}
+
+/// Trimmed stdout of a command, or None if it couldn't run or failed.
+fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    let o = std::process::Command::new(cmd).args(args).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Command line of the foreground process in the active pane of the tmux client on `client_tty`.
+fn tmux_pane_args(client_tty: &str) -> Option<String> {
+    // Launched from the Dock, PATH is only /usr/bin:/bin:..., so try Homebrew's locations too.
+    let fmt = ["list-clients", "-F", "#{client_tty} #{pane_tty}"];
+    let clients = ["tmux", "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].iter().find_map(|t| run(t, &fmt))?;
+    let pane = clients.lines().find_map(|l| l.strip_prefix(client_tty)?.strip_prefix(' '))?;
+    // the pane's foreground process group: its processes have pgid == the tty's tpgid
+    let ps = run("ps", &["-ww", "-o", "pgid=,tpgid=,args=", "-t", pane.trim_start_matches("/dev/")])?;
+    ps.lines().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let (pgid, tpgid) = (f.next()?, f.next()?);
+        (pgid == tpgid).then(|| f.collect::<Vec<_>>().join(" "))
+    })
 }
 
 /// Contents of ~/.config/mathterm/config.json (or $MATHTERM_CONFIG), or "" if there isn't one.

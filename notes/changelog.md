@@ -2,6 +2,25 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-11-30: wrapped lines in nvim $$ blocks keep their first characters
+- A long line inside a multi-row `$$` block, wrapped by nvim (`number`, `linebreak`), lost the first characters of
+  its continuation row: `\underbrace` became `erbrace`. The wrap detection had already cut the number gutter
+  from that row, and `blockBody` cut it again by the opener's indent. Continuation rows are no longer cut twice.
+- Verified: `npm test` (46 pass, 4 todo; the new test fails without the fix), and the real screen
+  (nvim in tmux, 137 columns) captured with `tmux capture-pane` gives the exact source, which KaTeX parses.
+
+## 2026-11-29: ignore list works inside tmux
+- `nvim hw8.tex` in a tmux pane still rendered: the pty's foreground was `tmux attach -t 2`, which names no file.
+  `foreground` (`main.rs`) now asks tmux for this client's active pane and reports that pane's foreground command.
+  Homebrew paths are tried too, since the Dock's PATH lacks them.
+- Verified in shot mode: tmux running `less demo.md` with `autoDetectIgnore: ["demo.md"]` stays source; without it, it renders.
+
+## 2026-11-29: matrices with markdown-eaten row breaks render
+- Claude Code printed `$$\begin{pmatrix}0.1&0.2\\0.3&0.4\end{pmatrix}$$` as `0.2\0.3` (markdown turned `\\` into
+  `\`), so KaTeX failed on `\0` and the math stayed source. `katexHtml` now retries a failed parse with
+  `\<digit>` as `\\<digit>` (never valid LaTeX otherwise). Rows starting with a letter (`\\a`) still can't be recovered.
+- Verified: `npm test` (45 pass, 4 todo; the new test fails without the fix).
+
 ## 2026-11-28: `npm run app` moves the bundle instead of copying it
 - The copy left in `src-tauri/target/release/bundle/macos/` has the same bundle ID, so Launch Services could
   start it instead of `/Applications/mathterm.app`, and the Dock showed it as a second, unpinned icon.

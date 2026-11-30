@@ -277,6 +277,12 @@ test('invalid LaTeX does not render', () => {
   assert.equal(setup().g('katexHtml')('\\frac{', false), null);
 });
 
+test('a row break printed as one backslash (markdown ate one) still renders', () => {
+  const k = setup().g('katexHtml');
+  assert.ok(k('\\begin{pmatrix}0.1&0.2\\0.3&0.4\\end{pmatrix}', true));
+  assert.equal(k('\\0', false), k('\\\\0', false)); // only ever retried as \\, never altered otherwise
+});
+
 // ---- known bugs (notes/plans.md) ----
 
 
@@ -307,4 +313,11 @@ test('wrapped display math alone on an nvim-numbered line gets its full rows and
   const [f] = await setup().screen(['  1 Theorem', '  2 ', `  3 ${a}`, `    ${z}`, '  4 ', '  5 Proof', '  6 x']);
   assert.equal(f.reflow, undefined);
   assert.deepEqual([f.y, f.rows, f.top, f.span, f.x0, f.x1, f.centered], [2, 2, 1, 4, 4, 80, true]);
+});
+
+test('a $$ block line wrapped by nvim (linebreak) keeps the start of its continuation row', async () => {
+  const row1 = '  1 \\alpha + \\beta \\;-\\;'.padEnd(40), row2 = '    \\underbrace{x}_{y}';
+  const f = (await setup({ cols: 40 }).screen(['  3 Text', '  2 ', '  1 $$', row1, row2, '  1 $$', '  2 ', '  3 Text']))
+    .find((x) => x.display);
+  assert.equal(f.tex.replace(/\s+/g, ' '), '\\alpha + \\beta \\;-\\; \\underbrace{x}_{y}');
 });
