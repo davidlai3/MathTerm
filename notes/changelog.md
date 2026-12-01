@@ -2,6 +2,16 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-01: smoother wheel scrolling in tmux
+- User report: scrolling a Claude Code chat was much choppier than iTerm2, even with no math. Cause: Claude Code
+  ran inside tmux with `mouse on`, so the wheel becomes mouse reports, and tmux scrolls 5 lines per report.
+  xterm sends at most one report per wheel event and scales trackpad deltas under 50px by 0.3, so reports came
+  rarely and each jumped 5 lines. Not auto-detect: `findMath` measured ~0.6 ms per scroll step on a 220x60
+  screen of chat text.
+- Fix: a custom wheel handler sends one report per row of travel (via xterm's `coreMouseService`, private
+  API), like iTerm2. Normal-buffer scrollback is unchanged. `scrollSensitivity` in config.json scales both.
+- Verified: `npm test` passes; not yet tried with a real trackpad.
+
 ## 2026-12-01: mathterm-pdf on PATH
 - `bin/mathterm-pdf` is bundled as a resource (`Contents/Resources/bin/`), and `start` prepends that directory
   to the shell's `PATH`. A login shell's `path_helper` keeps it (after the system paths); a tmux server started

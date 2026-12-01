@@ -37,6 +37,24 @@ function useWebgl() {
     console.warn('WebGL renderer unavailable, using DOM renderer', e);
   }
 }
+// Wheel while a program has mouse reporting on (tmux `mouse on`): xterm sends at most one report per wheel event
+// and damps small trackpad deltas to 30%, so tmux (5 lines per report) scrolls in rare big jumps. Send one report
+// per row of travel instead, like iTerm2. Uses xterm internals (vendored, so pinned); missing ones fall back.
+let wheelRows = 0;
+term.attachCustomWheelEventHandler((e) => {
+  const core = term._core, mouse = core?.coreMouseService;
+  if (!mouse?.areMouseEventsActive || e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || e.shiftKey || !e.deltaY) return true;
+  const at = core._mouseService?.getMouseReportCoords(e, core.screenElement);
+  if (!at) return true;
+  if (Math.sign(e.deltaY) !== Math.sign(wheelRows)) wheelRows = 0;
+  wheelRows += (e.deltaY / cellSize()[1]) * term.options.scrollSensitivity;
+  const n = Math.trunc(wheelRows);
+  wheelRows -= n;
+  for (let i = 0; i < Math.abs(n); i++) {
+    mouse.triggerMouseEvent({ ...at, button: 4, action: n < 0 ? 0 : 1, ctrl: e.ctrlKey, alt: e.altKey, shift: false });
+  }
+  return false; // xterm still preventDefaults it
+});
 // Type right away: on launch, and when switching back to the window (Cmd-Tab), without clicking in first.
 term.focus();
 // No WebKit context menu (Spelling, Font, AutoFill... for xterm's hidden textarea). Programs with mouse
@@ -159,6 +177,7 @@ function applyConfig(text) {
   if (cfg.renderer !== 'dom') useWebgl();
   if (cfg.fontFamily) term.options.fontFamily = cfg.fontFamily;
   if (cfg.lineHeight) term.options.lineHeight = cfg.lineHeight;
+  if (cfg.scrollSensitivity) term.options.scrollSensitivity = cfg.scrollSensitivity;
   baseFontSize = cfg.fontSize || baseFontSize;
   setFontSize(baseFontSize);
 }

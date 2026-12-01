@@ -23,7 +23,7 @@ listener, so the first prompt isn't lost.
 - `~/.config/mathterm/config.json` (or `$MATHTERM_CONFIG`), read by the Rust `config` command at startup and
   parsed in the frontend, so a broken file shows an error in the status bar instead of failing:
   `{ "theme": "catppuccin-mocha" | { ...ITheme }, "fontSize": 14, "fontFamily": "Menlo, monospace",
-  "lineHeight": 1.2, "columns": 80, "rows": 25, "autoDetectIgnore": ["*.tex", "*.sty", "*.cls"], "renderer": "webgl" | "dom" }`.
+  "lineHeight": 1.2, "columns": 80, "rows": 25, "autoDetectIgnore": ["*.tex", "*.sty", "*.cls"], "renderer": "webgl" | "dom", "scrollSensitivity": 1 }`.
   A custom theme object is merged over `default`, so a partial one works.
 - New windows (launch, Cmd-N) open at `columns` x `rows` cells (default 80x25, like iTerm), sized by
   `sizeToCells` before the shell starts. Cmd-N cascades 24px from the current window but doesn't copy its size.
@@ -33,5 +33,7 @@ listener, so the first prompt isn't lost.
 - Zoom: Cmd-+ / Cmd-- / Cmd-0 (back to the config's size) via `setFontSize`, which refits, resizes the pty,
   and sets `--font-size` (KaTeX overlays).
   Auto-detect overlays rebuild on their own, since cell size is part of their key.
+- Wheel with mouse reporting on (tmux `mouse on`, nvim): `renderer.js`'s wheel handler sends one report per row
+  of trackpad travel (times `scrollSensitivity`), like iTerm2, instead of xterm's one per event damped to 30%.
 - Keybindings: xterm allows one custom key handler, so `renderer.js` owns it and features push onto
   `keyBindings` (auto-detect's Cmd-Shift-M does). Cmd-N calls the Rust `new_window` command.
