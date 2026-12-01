@@ -27,6 +27,8 @@
             font: 12px -apple-system, sans-serif; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
     #find[hidden] { display: none; }
     #find input { width: 200px; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; }
+    .pdf-view { position: absolute; overflow: auto; z-index: 6; pointer-events: none; background: var(--bg); }
+    .pdf-view[hidden] { display: none; }
     #find .count { color: var(--dim); min-width: 3em; text-align: right; }
   </style>
 </head>
@@ -44,5 +46,6 @@
   <script src="clipboard.js"></script>
   <script src="renderer.js"></script>
   <script src="automath.js"></script>
+  <script src="pdf.js"></script>
 </body>
 </html>

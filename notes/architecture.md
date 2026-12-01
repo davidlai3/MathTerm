@@ -8,6 +8,8 @@
 | `ui/clipboard.js` | OSC 52 clipboard writes (nvim, tmux `set-clipboard on`, ssh) to the Rust `copy` command (`pbcopy`). Reads (`?`) are ignored. |
 | `ui/themes.js` | Built-in color schemes (`default`, `catppuccin-mocha`) in xterm ITheme form. |
 | `ui/automath.js` | Auto-detect mode: scans the viewport for LaTeX in any program's output and overlays typeset math on the source cells. Toggle with Cmd-Shift-M. |
+| `ui/pdf.js` | PDF pane: finds `bin/mathterm-pdf`'s markers on every render (`findPdfRects`) and puts a lazily imported pdf.js viewer over that rectangle; polls `pdf_mtime` to reload; wheel and keys scroll it. |
+| `bin/mathterm-pdf` | Registers a PDF (`~/.cache/mathterm/pdf/<id>` = absolute path), draws the two markers in its pane, redraws on resize and every second, `q` quits and unregisters. |
 | `ui/index.html` | Loads xterm.js, KaTeX, and styles for overlays / the measuring probe. |
 | `ui/vendor/` | Copied from `node_modules` by `npm run vendor` (runs on `postinstall`). Gitignored. |
 | `demo.md` | Sample file for manual / screenshot checks (`npm run shot` cats it). |

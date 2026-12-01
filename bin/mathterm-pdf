@@ -1,0 +1,30 @@
+#!/bin/bash
+# Show a PDF in this terminal pane (tmux or not) inside mathterm: this draws two markers, mathterm draws the
+# PDF over the rectangle between them and reloads it when the file changes. Scroll with the trackpad, or
+# j/k, space/b, g/G, +/- while this pane is active. q quits. See ui/pdf.js.
+set -u
+[[ $# -eq 1 && -f $1 && $1 == *.[pP][dD][fF] ]] || { echo "usage: mathterm-pdf FILE.pdf (an existing PDF)" >&2; exit 1; }
+file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+dir=$HOME/.cache/mathterm/pdf
+umask 077 # which PDFs you're viewing is nobody else's business
+mkdir -p "$dir"
+id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+printf '%s\n' "$file" > "$dir/$id"
+
+draw() {
+  local rows cols end="[/$id]"
+  read -r rows cols < <(stty size)
+  printf '\e[2J\e[1;1H[mathterm-pdf %s]\e[%d;%dH%s\e[1;1H' "$id" "$rows" "$((cols - ${#end} + 1))" "$end"
+}
+cleanup() { rm -f "$dir/$id"; printf '\e[?25h\e[?1049l'; stty echo; }
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
+trap draw WINCH
+printf '\e[?1049h'
+stty -echo
+draw
+while :; do
+  if read -rsn1 -t 1 k; then [[ $k == q ]] && exit 0
+  else draw # each second: something else printing here (a shell's job notice) would erase a marker
+  fi
+done

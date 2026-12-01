@@ -2,6 +2,22 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-01: PDFs in a tmux pane
+- `bin/mathterm-pdf hw7.pdf` shows a PDF in its own pane (tmux or not), reloaded when the file changes, for
+  `nvim hw7.tex` + `latexmk -pvc` without Skim. The program only draws two markers (`[mathterm-pdf <id>]`
+  top-left, `[/<id>]` bottom-right); `ui/pdf.js` finds them on every render and puts a pdf.js viewer over the
+  rectangle. tmux carries only text, so splits, resize, zoom and window switches need no special handling,
+  and no `allow-passthrough`. Design: `docs/superpowers/specs/2026-11-30-pdf-viewer-design.md`.
+- The id names a registration (`~/.cache/mathterm/pdf/<id>` = absolute path) that Rust resolves (`pdf_read`,
+  `pdf_mtime`), so screen text can't open files. Only existing `.pdf` files are served.
+- Cost while unused: one `translateToString` per viewport row per render. pdf.js (pdfjs-dist 6, ~2 MB in
+  `ui/vendor/pdfjs/`) is imported on the first registered marker; mtime polling (1s) only while a viewer exists.
+- Input: wheel over the PDF scrolls it; j/k, space/b, g/G, +/- while the terminal cursor is in the rectangle
+  (= its tmux pane is active). Keys still reach tmux.
+- Verified: `npm test` (53 pass, 4 todo), `cargo test` (2); screenshots of the plain window, nvim + PDF in a
+  tmux split, and a rebuild (`pdflatex` while open) with the PDF pane zoomed (`resize-pane -Z`). Not
+  exercised: the keys and scroll restore across a reload (shot mode has no keyboard or trackpad).
+
 ## 2026-11-30: wrapped lines in nvim $$ blocks keep their first characters
 - A long line inside a multi-row `$$` block, wrapped by nvim (`number`, `linebreak`), lost the first characters of
   its continuation row: `\underbrace` became `erbrace`. The wrap detection had already cut the number gutter

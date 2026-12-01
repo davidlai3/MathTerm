@@ -267,6 +267,40 @@ fn copy(text: String) -> Result<(), String> {
     Ok(())
 }
 
+/// PDF pane (ui/pdf.js): `bin/mathterm-pdf` registers its file as `<dir>/<id>` holding the absolute path.
+/// The id comes from screen text, which any program can print, so it only names a registration: text can
+/// never name a file directly. Only existing regular `.pdf` files are served.
+fn registered(dir: &std::path::Path, id: &str) -> Result<std::path::PathBuf, String> {
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(format!("bad pdf id {id:?}"));
+    }
+    let text = std::fs::read_to_string(dir.join(id)).map_err(|_| format!("pdf {id} not registered"))?;
+    let path = std::path::PathBuf::from(text.trim_end_matches('\n'));
+    let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !path.is_absolute() || !is_pdf || !path.is_file() {
+        return Err(format!("not a pdf file: {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn pdf_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache/mathterm/pdf")
+}
+
+/// Bytes of a registered PDF, as an ArrayBuffer on the JS side.
+#[tauri::command]
+fn pdf_read(id: String) -> Result<tauri::ipc::Response, String> {
+    let path = registered(&pdf_dir(), &id)?;
+    std::fs::read(path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
+/// Modification time (ms since the epoch) of a registered PDF; polled to reload it.
+#[tauri::command]
+fn pdf_mtime(id: String) -> Result<u64, String> {
+    let m = std::fs::metadata(registered(&pdf_dir(), &id)?).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+    Ok(m.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis() as u64)
+}
+
 /// Debug build (`tauri dev`)? Gates dev-only frontend features like the debug capture.
 #[tauri::command]
 fn dev() -> bool {
@@ -356,7 +390,48 @@ fn main() {
                 window.state::<Foreground>().0.lock().unwrap().remove(window.label());
             }
         })
-        .invoke_handler(tauri::generate_handler![start, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy])
+        .invoke_handler(tauri::generate_handler![start, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, pdf_read, pdf_mtime])
         .run(tauri::generate_context!())
         .expect("error while running mathterm");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::registered;
+    use std::fs;
+
+    fn setup(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mathterm-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("reg")).unwrap();
+        d
+    }
+    const ID: &str = "0123456789abcdef";
+
+    #[test]
+    fn registered_accepts_existing_pdf() {
+        let d = setup("ok");
+        let pdf = d.join("x.PDF");
+        fs::write(&pdf, b"%PDF").unwrap();
+        fs::write(d.join("reg").join(ID), format!("{}\n", pdf.display())).unwrap();
+        assert_eq!(registered(&d.join("reg"), ID).unwrap(), pdf);
+    }
+
+    #[test]
+    fn registered_rejects_bad_ids_and_targets() {
+        let d = setup("bad");
+        let reg = d.join("reg");
+        assert!(registered(&reg, "../etc").is_err());
+        assert!(registered(&reg, "0123").is_err());
+        assert!(registered(&reg, "0123456789ABCDEF").is_err());
+        assert!(registered(&reg, ID).is_err()); // not registered
+        let txt = d.join("a.txt");
+        fs::write(&txt, b"x").unwrap();
+        fs::create_dir_all(d.join("d.pdf")).unwrap();
+        for target in [txt.display().to_string(), d.join("missing.pdf").display().to_string(),
+                       "rel.pdf".into(), d.join("d.pdf").display().to_string()] {
+            fs::write(reg.join(ID), format!("{target}\n")).unwrap();
+            assert!(registered(&reg, ID).is_err(), "{target}");
+        }
+    }
 }
