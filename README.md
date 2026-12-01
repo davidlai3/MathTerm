@@ -32,10 +32,10 @@ Cmd-Shift-M toggles detection.
 
 ## PDFs in tmux
 
-`bin/mathterm-pdf hw7.pdf` shows a PDF in the pane it runs in: a tmux split next to `nvim hw7.tex`, say,
+`mathterm-pdf hw7.pdf` shows a PDF in the pane it runs in: a tmux split next to `nvim hw7.tex`, say,
 with `latexmk -pvc` rebuilding it. It reloads when the file changes and keeps your place. Scroll with the
-trackpad, or `j`/`k`, `space`/`b`, `g`/`G`, `+`/`-` while its pane is active; `q` closes it. Put `bin/` on
-your `PATH` (or symlink the script). Local files only.
+trackpad, or `j`/`k`, `space`/`b`, `g`/`G`, `+`/`-` while its pane is active; `q` closes it. mathterm puts it
+on the `PATH` of its shells (and of tmux servers started from them). Local files only.
 
 ## Install
 

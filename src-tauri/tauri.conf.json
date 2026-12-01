@@ -15,6 +15,7 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
+    "resources": { "../bin/mathterm-pdf": "bin/mathterm-pdf" },
     "icon": ["icons/icon.png", "icons/icon.icns"],
     "macOS": { "signingIdentity": "-" }
   }

@@ -81,8 +81,7 @@ The mode exists (see [auto-detect.md](auto-detect.md)). Still to do:
 ## Ideas (undecided)
 
 - ~~**PDF viewer pane.**~~ Done as `bin/mathterm-pdf` (see [changelog.md](changelog.md)). Left: search, SyncTeX
-  jumps, dark-mode inversion, ssh (the file must be local), putting `mathterm-pdf` on PATH from the app bundle,
-  tmux prefix + j/k also scrolling the PDF. Original notes:
+  jumps, dark-mode inversion, ssh (the file must be local), tmux prefix + j/k also scrolling the PDF. Original notes:
 - **PDF viewer pane.** Show a PDF beside the shell, reloaded whenever the file changes. The use case is
   `nvim hw7.tex` + `latexmk -pvc` with the PDF next to it (the same assumption behind the `*.tex` default in
   `autoDetectIgnore`), replacing VimTeX + Skim. Open question: worth it at all? It's a second feature next to

@@ -2,6 +2,13 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-01: mathterm-pdf on PATH
+- `bin/mathterm-pdf` is bundled as a resource (`Contents/Resources/bin/`), and `start` prepends that directory
+  to the shell's `PATH`. A login shell's `path_helper` keeps it (after the system paths); a tmux server started
+  from mathterm inherits it, one started elsewhere doesn't.
+- Verified: in `tauri dev`, `command -v mathterm-pdf` in a mathterm shell finds `target/debug/bin/mathterm-pdf`
+  (executable). `tauri build` puts it, executable, in the app's `Contents/Resources/bin/`.
+
 ## 2026-12-01: PDFs in a tmux pane
 - `bin/mathterm-pdf hw7.pdf` shows a PDF in its own pane (tmux or not), reloaded when the file changes, for
   `nvim hw7.tex` + `latexmk -pvc` without Skim. The program only draws two markers (`[mathterm-pdf <id>]`

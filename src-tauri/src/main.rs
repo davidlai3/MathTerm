@@ -35,6 +35,12 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("MATHTERM", "1");
+    // Helpers bundled with the app (bin/mathterm-pdf) on PATH. A login shell's path_helper keeps it (after
+    // the system paths), and a tmux server started from here inherits it.
+    if let Ok(res) = app.path().resource_dir() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{}:{path}", res.join("bin").display()));
+    }
     // Apps started from Finder get no LANG (Terminal.app sets one), and zsh/nvim then fall back to ASCII.
     if std::env::var_os("LANG").is_none() {
         cmd.env("LANG", "en_US.UTF-8");
