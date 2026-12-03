@@ -8,6 +8,14 @@ New entries go above the latest release marker; everything below a marker shippe
   Centers in the monitor's work area by hand: `win.center()` (NSWindow center) sat it in the upper third.
   Cmd-N windows still cascade; shot mode's off-screen window is left alone. Needs `core:window:allow-set-position`.
 
+## 2026-12-02: Cmd-click opens URLs wrapped by tmux
+- User report: Cmd-clicking a multi-row URL in a tmux pane opened only its first row. Cause: `addon-web-links`
+  joins only rows xterm marks `isWrapped`; tmux breaks long lines with cursor moves, so each row was its own line.
+- Fix: `ui/links.js` replaces the addon with a link provider that joins rows like auto-detect does: per pane
+  (`paneRanges`), a row whose text reaches the pane's edge continues on the next. `addon-web-links` removed.
+  Known ceiling: a URL ending exactly at the edge absorbs the next row's leading non-space text.
+- Verified: `test/links.test.js` (cursor-move break, soft wrap, tmux side-by-side pane); not yet tried in the app.
+
 ## 2026-12-01: smoother wheel scrolling in tmux
 - User report: scrolling a Claude Code chat was much choppier than iTerm2, even with no math. Cause: Claude Code
   ran inside tmux with `mouse on`, so the wheel becomes mouse reports, and tmux scrolls 5 lines per report.

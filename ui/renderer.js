@@ -4,7 +4,7 @@ const pty = {
   resize: (cols, rows) => invoke('resize', { cols, rows }),
 };
 
-// Links (OSC 8 hyperlinks and plain URLs in the text): show the target on hover, open with Cmd-click (plain
+// Links (OSC 8 hyperlinks here, plain URLs in links.js): show the target on hover, open with Cmd-click (plain
 // clicks still select text)
 const links = {
   activate: (e, uri) => { if (e.metaKey) invoke('open_url', { url: uri }); },
@@ -19,7 +19,6 @@ const term = new Terminal({
   theme: THEMES.default,
   linkHandler: links,
 });
-term.loadAddon(new WebLinksAddon.WebLinksAddon(links.activate, links));
 const statusBar = document.getElementById('status');
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
