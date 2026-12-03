@@ -2,6 +2,12 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-02: launch window opens centered
+- User request: the window opened on Mac wake (sleepwatcher `~/.wakeup` runs `open -n -a mathterm`) should be centered.
+- `centerLaunchWindow` in `ui/renderer.js` centers the `main` window after `sizeToCells`, before the shell starts.
+  Centers in the monitor's work area by hand: `win.center()` (NSWindow center) sat it in the upper third.
+  Cmd-N windows still cascade; shot mode's off-screen window is left alone. Needs `core:window:allow-set-position`.
+
 ## 2026-12-01: smoother wheel scrolling in tmux
 - User report: scrolling a Claude Code chat was much choppier than iTerm2, even with no math. Cause: Claude Code
   ran inside tmux with `mouse on`, so the wheel becomes mouse reports, and tmux scrolls 5 lines per report.

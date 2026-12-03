@@ -225,7 +225,7 @@ Promise.all([
   invoke('config').then(applyConfig, () => applyConfig('')),
   // this window's shell only (a global `listen` would also get other windows' output)
   window.__TAURI__.webviewWindow.getCurrentWebviewWindow().listen('pty', (e) => { record(e.payload); term.write(e.payload); }),
-]).then(sizeToCells).then(() => invoke('start', { cols: term.cols, rows: term.rows }));
+]).then(sizeToCells).then(centerLaunchWindow).then(() => invoke('start', { cols: term.cols, rows: term.rows }));
 
 // New windows (launch, Cmd-N) open at 80x25 cells like iTerm's default profile; config "columns" / "rows".
 // Grows or shrinks by whole cells from the current size, so fit lands on the target whatever the font.
@@ -244,6 +244,20 @@ async function sizeToCells() {
   // setSize's height includes the title bar here (page came out 32px short), so make up the difference
   if (innerWidth !== w || innerHeight !== h) await setSize(2 * w - innerWidth, 2 * h - innerHeight);
   fit.fit();
+}
+
+// The launch window opens centered in the screen's work area (after sizeToCells, which keeps the top-left
+// corner). Not `win.center()`: macOS's center puts windows in the upper third. Cmd-N windows keep cascading;
+// shot mode's off-screen window (x = -20000) stays parked. All values are physical pixels.
+async function centerLaunchWindow() {
+  const { webviewWindow, window: tw, dpi } = window.__TAURI__;
+  const win = webviewWindow.getCurrentWebviewWindow();
+  if (win.label !== 'main' || (await win.outerPosition()).x < -10000) return;
+  const [mon, size] = await Promise.all([tw.currentMonitor(), win.outerSize()]);
+  if (!mon) return;
+  const { position: p, size: a } = mon.workArea;
+  await win.setPosition(new dpi.PhysicalPosition(
+    Math.round(p.x + (a.width - size.width) / 2), Math.round(p.y + (a.height - size.height) / 2)));
 }
 
 // KaTeX's @font-face fonts load lazily on first use, so the first measurements would use fallback glyphs
