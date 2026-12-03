@@ -23,6 +23,11 @@ const statusBar = document.getElementById('status');
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById('term'));
+// xterm's paste handler sends the text but doesn't preventDefault, so WebKit also inserts it into xterm's hidden
+// textarea, where it stays. On every rendering update WebKit then finds the word around the caret there (for
+// predictive-text candidates, `Editor::stringForCandidateRequest`): ~1.5s per frame for a 20 KB paste of long
+// unbroken lines, which froze the window.
+term.textarea.addEventListener('paste', (e) => e.preventDefault());
 // GPU renderer: the default DOM renderer rebuilds every row as spans on each scroll step, on the same thread
 // as the math overlays. If the WebGL context is lost (or never created), xterm falls back to the DOM renderer.
 // Loaded from applyConfig: `"renderer": "dom"` keeps the DOM renderer (a stale-rows bug in nvim is suspected

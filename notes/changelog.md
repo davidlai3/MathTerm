@@ -8,6 +8,20 @@ New entries go above the latest release marker; everything below a marker shippe
   Centers in the monitor's work area by hand: `win.center()` (NSWindow center) sat it in the upper third.
   Cmd-N windows still cascade; shot mode's off-screen window is left alone. Needs `core:window:allow-set-position`.
 
+## 2026-12-03: big pastes no longer freeze the window
+- User report: pasting 141 lines of 141 chars (an Advent of Code grid) into nvim in tmux froze mathterm for
+  ~15s (fine in iTerm2). Cause: xterm's paste handler sends the text and clears its hidden textarea but doesn't
+  `preventDefault`, so WebKit's default action then inserts the paste into the textarea, where it stays. On
+  every rendering update WebKit finds the word around the caret there for predictive-text candidates
+  (`WebPage::editorState` -> `Editor::stringForCandidateRequest` -> ICU word breaking): ~1.5s per frame over
+  20 KB of unbroken `.#` text. Found with `sample` on the WebContent process during a freeze.
+- Fix: `renderer.js` adds a `paste` listener on `term.textarea` that calls `preventDefault`.
+- Ruled out along the way: tmux/nvim (answer the same paste in 0.04s in a plain pty), auto-detect (228ms over the
+  whole paste, replayed), WebGL (DOM renderer froze the same), the Rust main thread (idle in `sample`).
+  Kept anyway, since they blocked the main thread: pty writes go through a per-pty writer thread (a write blocks
+  once the 1 KB input queue is full), and `foreground` (spawns tmux and ps every 500ms) is an async command.
+- Verified: the same paste into nvim in tmux no longer freezes; `npm test` passes.
+
 ## 2026-12-02: Cmd-click opens URLs wrapped by tmux
 - User report: Cmd-clicking a multi-row URL in a tmux pane opened only its first row. Cause: `addon-web-links`
   joins only rows xterm marks `isWrapped`; tmux breaks long lines with cursor moves, so each row was its own line.

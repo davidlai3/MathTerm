@@ -2,11 +2,14 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 
 struct Pty {
-    writer: Box<dyn Write + Send>,
+    /// To the pty's writer thread. A write blocks once the pty's input queue (~1 KB on macOS) is full, until
+    /// the program reads it: done on the main thread (sync commands run there), a big paste froze the window.
+    writer: Sender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
 }
 
@@ -49,7 +52,15 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let mut pty_writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let (writer, to_write) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for data in to_write {
+            if pty_writer.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
 
     let reader_window = window.clone();
     let target = EventTarget::webview_window(label.clone());
@@ -84,7 +95,7 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(1500));
             if let Some(p) = app.state::<Session>().0.lock().unwrap().get_mut("main") {
-                let _ = p.writer.write_all(format!("{init}\r").as_bytes());
+                let _ = p.writer.send(format!("{init}\r").into_bytes());
             };
         });
     }
@@ -93,8 +104,8 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
 
 #[tauri::command]
 fn write(window: WebviewWindow, session: State<Session>, data: String) {
-    if let Some(p) = session.0.lock().unwrap().get_mut(window.label()) {
-        let _ = p.writer.write_all(data.as_bytes());
+    if let Some(p) = session.0.lock().unwrap().get(window.label()) {
+        let _ = p.writer.send(data.into_bytes());
     }
 }
 
@@ -188,7 +199,8 @@ fn new_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
 #[derive(Default)]
 struct Foreground(Mutex<HashMap<String, (i32, String)>>); // window label -> (pid, args)
 
-#[tauri::command]
+// async: off the main thread (sync commands run there, and this spawns tmux and ps every 500ms).
+#[tauri::command(async)]
 fn foreground(window: WebviewWindow, session: State<Session>, cache: State<Foreground>) -> String {
     let (pid, tty) = match session.0.lock().unwrap().get(window.label()) {
         Some(p) => (p.master.process_group_leader(), p.master.tty_name()),
