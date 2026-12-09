@@ -162,6 +162,15 @@ fn refocus_webview(window: &tauri::Window) {
         use objc2::runtime::AnyObject;
         let view = wv.inner() as *mut AnyObject;
         let win = wv.ns_window() as *mut AnyObject;
+        // Hollow cursor after Cmd-Tab, input drawn only after a click: WebKit marks the page hidden while
+        // another app covers the window and stops drawing, and sometimes doesn't resume on reactivation.
+        // Never treat the window as occluded (private SPI, so checked). The first Focused(true) comes at
+        // creation, before anything can cover the window; setting it again is a no-op.
+        let sel = objc2::sel!(_setWindowOcclusionDetectionEnabled:);
+        let ok: bool = objc2::msg_send![&*view, respondsToSelector: sel];
+        if ok {
+            let _: () = objc2::msg_send![&*view, _setWindowOcclusionDetectionEnabled: false];
+        }
         let fr: *mut AnyObject = objc2::msg_send![&*win, firstResponder];
         // DEBUG(focus), dev builds: report what held first responder to the page's event log. Straight to
         // WebKit: Tauri's eval from inside with_webview deadlocks (window store already locked).

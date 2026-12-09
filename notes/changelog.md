@@ -2,6 +2,18 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-03: Cmd-Tab freeze, take two
+- The 2026-11-19 freeze (hollow cursor after Cmd-Tab, typing drawn only after a click) is still happening,
+  intermittently, in release builds and never in dev. Dev builds run a constant rAF loop and call
+  `evaluateJavaScript` on every focus (the `DEBUG(focus)` code), either of which could keep WebKit drawing.
+- Suspected cause: WebKit's window occlusion detection. While another app covers the window, the page is
+  marked hidden and stops drawing, and sometimes it doesn't come back on reactivation. `backgroundThrottling`
+  doesn't cover this (it only sets the inactive scheduling policy, i.e. timers).
+- `refocus_webview` (`main.rs`) now calls the private `_setWindowOcclusionDetectionEnabled:NO` on each
+  web view (checked with `respondsToSelector:`). Cost: a covered window keeps drawing.
+- Verified: builds, and WKWebView on macOS 26 responds to the selector. No freeze in about a week of use
+  (user, 2026-12-09), but that was on dev builds, which never froze anyway: still unconfirmed in a release build.
+
 ## 2026-12-02: launch window opens centered
 - User request: the window opened on Mac wake (sleepwatcher `~/.wakeup` runs `open -n -a mathterm`) should be centered.
 - `centerLaunchWindow` in `ui/renderer.js` centers the `main` window after `sizeToCells`, before the shell starts.
