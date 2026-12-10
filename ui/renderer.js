@@ -249,6 +249,7 @@ Promise.all([
 // Grows or shrinks by whole cells from the current size, so fit lands on the target whatever the font.
 // ponytail: carries over fit's leftover (< 1 cell), which can rarely give one extra column/row.
 async function sizeToCells() {
+  if (window.__fullscreen) return; // Cmd-N from a full-screen window: opens full screen (main.rs open_window)
   const [cw, ch] = cellSize();
   const w = Math.ceil(innerWidth + ((config.columns || 80) - term.cols) * cw);
   const h = Math.ceil(innerHeight + ((config.rows || 25) - term.rows) * ch);

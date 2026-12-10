@@ -27,7 +27,7 @@ listener, so the first prompt isn't lost.
   "lineHeight": 1.2, "columns": 80, "rows": 25, "autoDetectIgnore": ["*.tex", "*.sty", "*.cls"], "renderer": "webgl" | "dom", "scrollSensitivity": 1 }`.
   A custom theme object is merged over `default`, so a partial one works.
 - New windows (launch, Cmd-N) open at `columns` x `rows` cells (default 80x25, like iTerm), sized by
-  `sizeToCells` before the shell starts. Cmd-N cascades 24px from the current window but doesn't copy its size. The launch window
+  `sizeToCells` before the shell starts. Cmd-N cascades 24px from the current window but doesn't copy its size. From a full-screen window Cmd-N opens full screen instead (`window.__fullscreen`, no `sizeToCells`). The launch window
   (`main`) is then centered on screen by `centerLaunchWindow` (skipped in shot mode, whose window is parked off-screen).
 - `applyTheme` sets xterm's theme plus CSS variables (`--bg`, `--fg`, `--dim`, `--status-bg`) for
   everything drawn outside xterm: math overlays, the status bar, the find box. Auto-detect resolves palette

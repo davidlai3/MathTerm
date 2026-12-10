@@ -2,6 +2,13 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-09: Cmd-N from a full-screen window opens full screen
+- User request. `new_window` checks `window.is_fullscreen()` and `open_window` then builds the window with
+  `.fullscreen(true)` plus an init script setting `window.__fullscreen`, which makes `sizeToCells` a no-op
+  (resizing during the full-screen transition). Windowed Cmd-N is unchanged (cascades on the same desktop).
+- Not verified by hand: compiles (`cargo check`) only. Leaving full screen in such a window gives the config's
+  700x430, not `columns` x `rows`.
+
 ## 2026-12-09: 120fps drawing
 - User report: scrolling still a bit choppy in nvim and Claude Code chats. Measured with a temporary probe (synthetic
   wheel events, per-frame timings; nvim, nvim in tmux, tmux copy-mode over math, plain scrollback, 1700x1050):

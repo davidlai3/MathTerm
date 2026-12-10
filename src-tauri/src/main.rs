@@ -73,12 +73,16 @@ fn size(cols: u16, rows: u16) -> PtySize {
 /// scrolling choppier than in iTerm2. The WebKit feature has to be off in the configuration the web view is
 /// created with (turned off later it had no effect), and it's private SPI, so checked: without it the page
 /// just stays at 60fps.
-fn open_window(app: &AppHandle, label: &str, position: Option<(f64, f64)>) -> tauri::Result<WebviewWindow> {
+fn open_window(app: &AppHandle, label: &str, position: Option<(f64, f64)>, fullscreen: bool) -> tauri::Result<WebviewWindow> {
     let mut conf = app.config().app.windows[0].clone();
     conf.label = label.into();
     let mut b = tauri::WebviewWindowBuilder::from_config(app, &conf)?;
     if let Some((x, y)) = position {
         b = b.position(x, y);
+    }
+    if fullscreen {
+        // the page skips sizeToCells: resizing a window that is going full screen fights the transition
+        b = b.fullscreen(true).initialization_script("window.__fullscreen = true");
     }
     #[cfg(target_os = "macos")]
     if let Some(mtm) = objc2::MainThreadMarker::new() {
@@ -269,14 +273,16 @@ fn refocus_webview(window: &tauri::Window) {
     });
 }
 
-/// Cmd-N: another window with its own shell, cascaded down-right from the one it was opened from.
+/// Cmd-N: another window with its own shell, cascaded down-right from the one it was opened from. From a
+/// full-screen window the new one is full screen too (its own space), instead of a small window back on the desktop.
 #[tauri::command]
 fn new_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let label = format!("w{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let pos = window.outer_position().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
-    open_window(&app, &label, Some((pos.x + 24.0, pos.y + 24.0))).map_err(|e| e.to_string())?;
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    open_window(&app, &label, Some((pos.x + 24.0, pos.y + 24.0)), fullscreen).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -476,7 +482,7 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             fn_f_fullscreen();
-            open_window(app.handle(), "main", None)?;
+            open_window(app.handle(), "main", None, false)?;
             if let Ok(path) = std::env::var("MATHTERM_SHOT") {
                 shot_after_delay(app, path);
             }
