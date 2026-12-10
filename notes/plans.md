@@ -17,9 +17,12 @@ Roughly in priority order:
   tmux.conf (tmux's FAQ: inside tmux, TERM must be `tmux`/`screen`-based). Suggested `tmux-256color`; not
   confirmed, since a detached tmux with the same configs didn't reproduce it with scripted scrolling.
 
-- **User report: scrolling a Claude Code chat with LaTeX is noticeably slower** than without it. Not measured
-  yet. First step: time `scan()` and `makeOverlay` (`performance.now()`, behind a debug flag, shown in the
-  status bar), and count overlays built vs moved per frame, while scrolling a long chat.
+- **Scrolling, measured 2026-12-09** (see [changelog.md](changelog.md)): no late frames and `scan()` at 1-3 ms
+  in nvim, tmux and scrollback with math on a 1700x1050 window; the 60fps cap was the visible part and is
+  lifted. What's left is step size, which the programs choose: tmux copy-mode scrolls 5 rows per wheel report,
+  nvim 3. Not measured: a real Claude Code chat, and building many new overlays per frame.
+- **User report: scrolling a Claude Code chat with LaTeX is noticeably slower** than without it. The costs
+  below are still hypotheses, and the measurement above found none of them over budget.
 - Likely costs, in rough order (all hypotheses until measured):
   1. *Scan blocks the paint.* `scan()` now runs synchronously in `onRender` (so overlays never lag the text),
      so every scroll frame pays for the whole scan before it can paint. The queued rAF scans from `onScroll` /

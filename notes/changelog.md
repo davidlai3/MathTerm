@@ -2,6 +2,23 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-09: 120fps drawing
+- User report: scrolling still a bit choppy in nvim and Claude Code chats. Measured with a temporary probe (synthetic
+  wheel events, per-frame timings; nvim, nvim in tmux, tmux copy-mode over math, plain scrollback, 1700x1050):
+  no late frames anywhere, `scan()` 1-3 ms, every scroll step drawn on the next frame. But frames came every
+  17 ms on a 120Hz display: WKWebView caps a page's rendering updates near 60fps (iTerm2 draws at 120).
+- Fix: windows are now created by `open_window` (`main.rs`) with a `WKWebViewConfiguration` whose
+  `PreferPageRenderingUpdatesNear60FPSEnabled` feature is off (private SPI `+[WKPreferences _features]` /
+  `_setEnabled:forFeature:`, checked with `respondsToSelector:`). Turning it off on an existing web view was
+  accepted but changed nothing, so the launch window is `"create": false` in `tauri.conf.json` and built in
+  `setup`; Cmd-N uses the same function (and the config's size, instead of a copy of it).
+- Verified: the same probe shows frames every 8 ms (360 in 3 s), none late. Dev build, window on top but not
+  focused; not yet tried in a release build or by hand.
+- Ruled out: tmux's `sync` terminal feature (same number of scroll steps split across two frames with and
+  without it, so those are separate redraws by nvim, not tearing).
+- Left, not ours: step size. tmux copy-mode scrolls 5 rows per wheel report and nvim 3 (`mousescroll`), and we
+  send one report per row of travel, so content moves in 3-5 row jumps.
+
 ## 2026-12-09: output floods no longer outrun the window (Ctrl-C works)
 - User report: a program stuck in a loop printing to stdout froze the terminal; Ctrl-C did nothing (fine in iTerm2).
 - Cause: no flow control. Every pty read became an event and a `term.write`, as fast as the program printed, and

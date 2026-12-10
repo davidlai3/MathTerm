@@ -67,6 +67,45 @@ fn size(cols: u16, rows: u16) -> PtySize {
     PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
 }
 
+/// A window from tauri.conf.json's window settings (size, background throttling), so the launch window and
+/// Cmd-N windows are the same. On macOS its web view is also allowed past 60fps: WKWebView caps a page's
+/// rendering updates (requestAnimationFrame, so xterm's drawing) near 60fps even on a 120Hz display, which made
+/// scrolling choppier than in iTerm2. The WebKit feature has to be off in the configuration the web view is
+/// created with (turned off later it had no effect), and it's private SPI, so checked: without it the page
+/// just stays at 60fps.
+fn open_window(app: &AppHandle, label: &str, position: Option<(f64, f64)>) -> tauri::Result<WebviewWindow> {
+    let mut conf = app.config().app.windows[0].clone();
+    conf.label = label.into();
+    let mut b = tauri::WebviewWindowBuilder::from_config(app, &conf)?;
+    if let Some((x, y)) = position {
+        b = b.position(x, y);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        use objc2::runtime::{AnyClass, AnyObject};
+        let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
+        unsafe {
+            let prefs = config.preferences();
+            let cls = AnyClass::get(c"WKPreferences").unwrap();
+            let lists: bool = objc2::msg_send![cls, respondsToSelector: objc2::sel!(_features)];
+            let sets: bool = objc2::msg_send![&*prefs, respondsToSelector: objc2::sel!(_setEnabled:forFeature:)];
+            if lists && sets {
+                let features: *mut AnyObject = objc2::msg_send![cls, _features];
+                let n: usize = objc2::msg_send![&*features, count];
+                for i in 0..n {
+                    let f: *mut AnyObject = objc2::msg_send![&*features, objectAtIndex: i];
+                    let key: *mut objc2_foundation::NSString = objc2::msg_send![&*f, key];
+                    if (*key).to_string() == "PreferPageRenderingUpdatesNear60FPSEnabled" {
+                        let _: () = objc2::msg_send![&*prefs, _setEnabled: false, forFeature: f];
+                    }
+                }
+            }
+        }
+        b = b.with_webview_configuration(config);
+    }
+    b.build()
+}
+
 /// Called by the frontend once its `pty` listener is attached, so no early output is lost.
 #[tauri::command]
 fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u16, rows: u16) -> Result<(), String> {
@@ -237,13 +276,7 @@ fn new_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     let label = format!("w{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let pos = window.outer_position().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
-    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
-        .title("mathterm")
-        .inner_size(700.0, 430.0) // as in tauri.conf.json; the page then sizes it to 80x25 cells
-        .position(pos.x + 24.0, pos.y + 24.0)
-        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled) // as in tauri.conf.json
-        .build()
-        .map_err(|e| e.to_string())?;
+    open_window(&app, &label, Some((pos.x + 24.0, pos.y + 24.0))).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -443,6 +476,7 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             fn_f_fullscreen();
+            open_window(app.handle(), "main", None)?;
             if let Ok(path) = std::env::var("MATHTERM_SHOT") {
                 shot_after_delay(app, path);
             }
