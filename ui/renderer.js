@@ -222,13 +222,27 @@ async function saveCapture() {
 term.attachCustomKeyEventHandler((e) => !(e.type === 'keydown' && keyBindings.some((k) => k(e))));
 
 term.onData(pty.write);
+// Flow control: Rust sends one chunk at a time, the next when this one is acked (see `Out` in main.rs). Ack at
+// once while xterm's unparsed backlog is small; past UNPARSED_MAX hold the ack until it has parsed down again, so
+// a program printing in a loop can't outrun the parser. Not simply "ack when parsed": xterm parses on a timer, and
+// a window that isn't being painted (off-screen, shot mode) gets its timers once a second.
+const UNPARSED_MAX = 256 * 1024;
+let unparsed = 0, ackOwed = false;
+function onPty(data) {
+  unparsed += data.length;
+  term.write(data, () => {
+    unparsed -= data.length;
+    if (ackOwed && unparsed < UNPARSED_MAX) { ackOwed = false; invoke('ack'); }
+  });
+  if (unparsed < UNPARSED_MAX) invoke('ack'); else ackOwed = true;
+}
 // Load the config (theme, font size) and attach the listener before starting the shell, so the shell starts
 // at the final size and the first prompt isn't lost.
 Promise.all([
   invoke('dev').then((d) => { devMode = d; }, () => {}),
   invoke('config').then(applyConfig, () => applyConfig('')),
   // this window's shell only (a global `listen` would also get other windows' output)
-  window.__TAURI__.webviewWindow.getCurrentWebviewWindow().listen('pty', (e) => { record(e.payload); term.write(e.payload); }),
+  window.__TAURI__.webviewWindow.getCurrentWebviewWindow().listen('pty', (e) => { record(e.payload); onPty(e.payload); }),
 ]).then(sizeToCells).then(centerLaunchWindow).then(() => invoke('start', { cols: term.cols, rows: term.rows }));
 
 // New windows (launch, Cmd-N) open at 80x25 cells like iTerm's default profile; config "columns" / "rows".

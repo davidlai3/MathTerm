@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 
 struct Pty {
@@ -11,6 +11,52 @@ struct Pty {
     /// the program reads it: done on the main thread (sync commands run there), a big paste froze the window.
     writer: Sender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
+    out: Arc<(Mutex<Out>, Condvar)>,
+}
+
+/// Pty output on its way to the window, with flow control: one `pty` event at a time, the next when the
+/// frontend acks it (`ack`, held back while xterm has a backlog to parse). Reads in between pile up in `buf`,
+/// and at OUT_MAX the reader stops reading, so the program blocks on its write like in any terminal. Without
+/// this a program printing in a loop outran xterm's parser (`yes` in a big window: ~0.5s of backlog per
+/// second), and the window kept printing long after Ctrl-C.
+#[derive(Default)]
+struct Out {
+    buf: Vec<u8>,
+    in_flight: bool,
+    closed: bool, // window gone: nobody will ack
+}
+const OUT_MAX: usize = 128 * 1024;
+
+/// Send what's buffered, unless an event is still unacked. A UTF-8 char split across reads stays in `buf`.
+fn flush(window: &WebviewWindow, out: &mut Out) {
+    if out.in_flight {
+        return;
+    }
+    let valid = match std::str::from_utf8(&out.buf) {
+        Err(e) if e.error_len().is_none() => e.valid_up_to(), // incomplete tail: keep it
+        _ => out.buf.len(),
+    };
+    if valid == 0 {
+        return;
+    }
+    let chunk = String::from_utf8_lossy(&out.buf[..valid]).into_owned();
+    out.buf.drain(..valid);
+    out.in_flight = window.emit_to(EventTarget::webview_window(window.label()), "pty", chunk).is_ok();
+}
+
+/// The frontend is ready for more: after each `pty` event, and when a reloaded page starts over.
+fn acked(window: &WebviewWindow, pty: &Pty) {
+    let mut out = pty.out.0.lock().unwrap();
+    out.in_flight = false;
+    flush(window, &mut out);
+    pty.out.1.notify_one();
+}
+
+#[tauri::command]
+fn ack(window: WebviewWindow, session: State<Session>) {
+    if let Some(p) = session.0.lock().unwrap().get(window.label()) {
+        acked(&window, p);
+    }
 }
 
 /// One shell per window, keyed by window label.
@@ -26,8 +72,9 @@ fn size(cols: u16, rows: u16) -> PtySize {
 fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u16, rows: u16) -> Result<(), String> {
     let label = window.label().to_string();
     let mut sessions = session.0.lock().unwrap();
-    if sessions.contains_key(&label) {
-        return Ok(()); // webview reloaded; keep the existing shell
+    if let Some(p) = sessions.get(&label) {
+        acked(&window, p); // webview reloaded: keep the existing shell (the old page's ack is never coming)
+        return Ok(());
     }
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
 
@@ -62,31 +109,28 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
         }
     });
 
+    let out = Arc::new((Mutex::new(Out::default()), Condvar::new()));
+    let reader_out = out.clone();
     let reader_window = window.clone();
-    let target = EventTarget::webview_window(label.clone());
     std::thread::spawn(move || {
         let window = reader_window;
+        let (lock, room) = &*reader_out;
         let mut buf = [0u8; 8192];
-        let mut carry = Vec::new(); // a UTF-8 char can be split across reads
         while let Ok(n) = reader.read(&mut buf) {
             if n == 0 {
                 break;
             }
-            carry.extend_from_slice(&buf[..n]);
-            let valid = match std::str::from_utf8(&carry) {
-                Err(e) if e.error_len().is_none() => e.valid_up_to(), // incomplete tail: keep it
-                _ => carry.len(),
-            };
-            let chunk = String::from_utf8_lossy(&carry[..valid]).into_owned();
-            carry.drain(..valid);
-            let _ = window.emit_to(target.clone(), "pty", chunk);
+            let mut out = lock.lock().unwrap();
+            out.buf.extend_from_slice(&buf[..n]);
+            flush(&window, &mut out);
+            drop(room.wait_while(out, |o| o.buf.len() >= OUT_MAX && !o.closed).unwrap());
         }
         // Shell exited: close its window (the app quits after the last one).
         let _ = child.wait();
         let _ = window.close();
     });
 
-    sessions.insert(label.clone(), Pty { writer, master: pair.master });
+    sessions.insert(label.clone(), Pty { writer, master: pair.master, out });
 
     // dev hook: type a command once the shell is up (see notes/dev.md). Typed immediately, zsh sometimes
     // dropped the Enter while it was still initializing, and the command sat at the prompt.
@@ -413,11 +457,14 @@ fn main() {
                 refocus_webview(window);
             }
             if let tauri::WindowEvent::Destroyed = event {
-                window.state::<Session>().0.lock().unwrap().remove(window.label());
+                if let Some(p) = window.state::<Session>().0.lock().unwrap().remove(window.label()) {
+                    p.out.0.lock().unwrap().closed = true; // a reader waiting for room would never wake
+                    p.out.1.notify_one();
+                }
                 window.state::<Foreground>().0.lock().unwrap().remove(window.label());
             }
         })
-        .invoke_handler(tauri::generate_handler![start, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, pdf_read, pdf_mtime])
+        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, pdf_read, pdf_mtime])
         .run(tauri::generate_context!())
         .expect("error while running mathterm");
 }

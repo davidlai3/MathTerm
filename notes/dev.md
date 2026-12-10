@@ -21,6 +21,9 @@ npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
   This relies on `backgroundThrottling: "disabled"` in `tauri.conf.json`: without it, WebKit stops painting
   a window that isn't visible (e.g. when you click away) and the shot comes out blank or missing.
 - The window sometimes captures blank (no text at all), roughly 1 run in 6. Rerun.
+  On 2026-12-09 every off-screen shot was blank (3 of 3, also before that day's changes): the parked window got
+  3 animation frames in 6 s and timers once a second, so `backgroundThrottling` no longer keeps it painting.
+  A window kept on screen and on top (`set_always_on_top`, still not focused) painted normally.
 - Earlier "missing" and "prompt only" shots were two races: INIT was typed before zsh finished starting
   (it sometimes dropped the Enter), and a fixed shot delay could beat `sleep N; <command>`. Fixed with the 1.5s
   INIT delay and the `.ready` signal.

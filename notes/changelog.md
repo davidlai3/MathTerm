@@ -2,6 +2,21 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-09: output floods no longer outrun the window (Ctrl-C works)
+- User report: a program stuck in a loop printing to stdout froze the terminal; Ctrl-C did nothing (fine in iTerm2).
+- Cause: no flow control. Every pty read became an event and a `term.write`, as fast as the program printed, and
+  xterm queued what it couldn't parse yet. Measured: `yes` in a 1700x1050 window for 4.5 s left 2 s of unparsed
+  output at the moment of Ctrl-C, growing with run time (xterm also starts discarding at 50 MB). The program
+  dies at once, but the window keeps printing the backlog. Not reproduced: an unresponsive page or app main
+  thread (timers on time, main thread ~60% idle in `sample`), so "couldn't do anything" was likely the backlog.
+- Fix: `Out` in `main.rs`. One `pty` event in flight; reads meanwhile are merged into a buffer, and at 128 KB the
+  reader stops reading, so the program blocks. The frontend (`onPty`) acks each event, holding the ack while
+  xterm has more than 256 KB unparsed. Not "ack when parsed": xterm parses on a timer, and a window that isn't
+  painted gets timers once a second.
+- Verified with a temporary probe (dev build, on screen): backlog at Ctrl-C 2072 ms -> 8 ms for `yes`, output
+  stops 21 ms after Ctrl-C; a Python print loop got faster (99 -> 113 MB in 4.5 s: ~60x fewer events).
+  `npm test` and `cargo test` pass. Not yet tried by hand.
+
 ## 2026-12-03: Cmd-Tab freeze, take two
 - The 2026-11-19 freeze (hollow cursor after Cmd-Tab, typing drawn only after a click) is still happening,
   intermittently, in release builds and never in dev. Dev builds run a constant rAF loop and call
