@@ -33,10 +33,10 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
   foreground program's command line, or the window title, has an argument whose basename matches a glob.
   The terminal can't see which file an editor has open, so it asks: the Rust `foreground` command gets the
   pty's foreground process group (`process_group_leader`) and runs `ps -ww -o args=` only when that pid
-  changes. The frontend polls every 500ms. The title covers nvim's `:e` to another file when `set title` is on.
+  changes. The frontend asks 500ms after output (at most once per 500ms), so an idle window never asks. The title covers nvim's `:e` to another file when `set title` is on.
   Inside tmux the foreground is `tmux attach`, so `foreground` asks tmux (`list-clients`, matched on the pty's
   tty) for this client's active pane tty and reports that tty's foreground process group from `ps`. That runs on
-  every poll while tmux is in front. Only the default tmux socket is checked, not `-L` / `-S`.
+  every check while tmux is in front. Only the default tmux socket is checked, not `-L` / `-S`.
   Limits: a file opened later without `set title` isn't seen. Output already printed (e.g. `cat x.tex`) is
   rendered again once the shell is back in the foreground. It pauses the whole screen, not regions.
 - Overlays are keyed by position + tex + colors + cell size and diffed each scan. KaTeX HTML is cached by

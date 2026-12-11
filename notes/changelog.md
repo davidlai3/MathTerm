@@ -2,6 +2,28 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-11: less idle work, smaller app
+- User request: more power efficient and lightweight. Measured on the running app first: the main process sat at
+  3-4% CPU with ~20 wakeups/s, from auto-detect's ignore check: `setInterval(checkIgnore, 500)` called Rust's
+  `foreground` twice a second per window, forever, and with tmux in front each call spawns `tmux list-clients`
+  and `ps`.
+- `checkIgnore` now runs 500ms after output (`term.onWriteParsed`, at most once per 500ms) and on title changes.
+  A foreground program can't change without something being printed, so an idle window does no checks at all.
+  Under continuous output the rate is what it was.
+- One scan per frame instead of two: `onCursorMove` / `onScroll` queued a second `scan()` for the same frame as
+  `onRender`'s (typing, streaming output, scrolling). `queueScan` now waits one more frame and skips if a
+  render's scan ran meanwhile; scans with no render behind them (theme, Cmd-Shift-M, the hide grace) come a frame later.
+- `rowCells` reuses one cell object (`getCell(x, cell)`): `findMath()` 0.80 -> 0.71 ms on a 240x65 screen of
+  prose with math (node, headless xterm). The fence lookback (0.16 ms) and per-row caching are still open (plans.md).
+- Release profile (`Cargo.toml`): `opt-level = "s"`, LTO, one codegen unit, stripped. Binary 16.2 -> 9.8 MB, the
+  .app 9.5 MB. No `panic = "abort"`: a panic in one command thread shouldn't take every window's shell with it.
+- `npm run vendor` copies only KaTeX's woff2 fonts (WebKit never fetches the woff/ttf fallbacks: 1.1 MB -> 296 KB
+  embedded) and clears `ui/vendor` first (a stale `addon-web-links.js` was still being bundled).
+- Verified: `npm test` passes, `tauri build` builds and the app starts. Not verified in a window: the off-screen
+  shot came out blank (as since 2026-12-09), so overlays and the ignore pause (`nvim x.tex`) are untested by hand.
+- Left alone: 120fps drawing and never-occluded windows (both deliberate, see below), which cost power only
+  while something is printing.
+
 ## 2026-12-09: Cmd-N from a full-screen window opens full screen
 - User request. `new_window` checks `window.is_fullscreen()` and `open_window` then builds the window with
   `.fullscreen(true)` plus an init script setting `window.__fullscreen`, which makes `sizeToCells` a no-op

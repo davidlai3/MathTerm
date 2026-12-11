@@ -287,11 +287,11 @@ fn new_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
 }
 
 /// Command line of the pty's foreground process (e.g. "nvim hw7.tex"), for auto-detect's ignore list.
-/// Polled by the frontend; `ps` only runs when the foreground process changes.
+/// Asked by the frontend after output; `ps` only runs when the foreground process changes.
 #[derive(Default)]
 struct Foreground(Mutex<HashMap<String, (i32, String)>>); // window label -> (pid, args)
 
-// async: off the main thread (sync commands run there, and this spawns tmux and ps every 500ms).
+// async: off the main thread (sync commands run there, and this spawns tmux and ps).
 #[tauri::command(async)]
 fn foreground(window: WebviewWindow, session: State<Session>, cache: State<Foreground>) -> String {
     let (pid, tty) = match session.0.lock().unwrap().get(window.label()) {

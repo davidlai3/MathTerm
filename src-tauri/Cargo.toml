@@ -15,3 +15,10 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSDictionary", "NSValue", "NSString"] }
 objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSWindow", "NSResponder", "block2"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebViewConfiguration", "WKPreferences"] }
+
+# Smaller binary (the app is mostly WebKit's work, not ours, so size over speed).
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

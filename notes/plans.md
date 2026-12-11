@@ -26,8 +26,8 @@ Roughly in priority order:
 - Likely costs, in rough order (all hypotheses until measured):
   1. *Scan blocks the paint.* `scan()` now runs synchronously in `onRender` (so overlays never lag the text),
      so every scroll frame pays for the whole scan before it can paint. The queued rAF scans from `onScroll` /
-     `onCursorMove` can run a second full scan in the same frame. At minimum skip the queued scan when the
-     sync one already ran for that frame.
+     `onCursorMove` ran a second full scan in the same frame; fixed 2026-12-11 (`queueScan` waits a frame and
+     skips if a render's scan came first).
   2. *Layout thrash when overlays are built.* Each new overlay is inserted and then measured
      (`getBoundingClientRect` in `fitInk`/`inkBox`/`makeJoined`/`makeTable`), forcing a synchronous layout per
      overlay. While scrolling, rows coming into view build several per frame. Fix: insert all new overlays

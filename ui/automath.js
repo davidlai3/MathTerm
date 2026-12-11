@@ -114,11 +114,12 @@ function textStyle(cw) {
 const moveTo = (el, x, y) => { el.style.transform = `translate(${x}px, ${y}px)`; };
 
 // A row (columns xa..xb) as a string, plus the cell column where each UTF-16 unit starts and its cell's width.
+let scratchCell; // reused by rowCells: a fresh cell object per getCell was most of a scan's garbage
 function rowCells(line, xa = 0, xb = term.cols) {
   let text = '';
   const col = [], wid = [];
   for (let x = xa; x < xb; x++) {
-    const c = line.getCell(x);
+    const c = scratchCell = line.getCell(x, scratchCell);
     if (!c) break;
     if (c.getWidth() === 0) continue; // right half of a wide character
     const s = c.getChars() || ' ';
@@ -624,7 +625,10 @@ async function checkIgnore() {
   if (hit && autoMath) flash(`auto math paused for ${hit}`, 2000);
   queueScan();
 }
-setInterval(checkIgnore, 500);
+// Checked after output instead of on a timer: a program can't take over the terminal without printing, and an
+// idle window then costs nothing (the check is an IPC call, and with tmux in front two subprocesses).
+let ignoreTimer = 0;
+term.onWriteParsed(() => { ignoreTimer ||= setTimeout(() => { ignoreTimer = 0; checkIgnore(); }, 500); });
 
 let scanQueued = false;
 function scan() {
@@ -654,8 +658,12 @@ function scan() {
   }
   for (const pool of old.values()) for (const o of pool) o.el.remove();
 }
+// For changes that may come without a render. Most come with one (cursor moves, scrolling), and its scan
+// (onRender, below) clears scanQueued; waiting a frame lets it, so such a frame scans once, not twice.
 function queueScan() {
-  if (!scanQueued) { scanQueued = true; requestAnimationFrame(scan); }
+  if (scanQueued) return;
+  scanQueued = true;
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (scanQueued) scan(); }));
 }
 
 term.onRender(scan); // same frame as xterm's paint, so overlays never lag the text by a frame
