@@ -273,6 +273,11 @@ test('ignore list matches argument basenames', () => {
   assert.equal(m('vim My Paper.TEX'), 'Paper.TEX', 'ps does not quote: a name with spaces still matches');
 });
 
+test('ink is measured with a class KaTeX really uses', () => {
+  const sel = /querySelectorAll\('\.(katex-strut)'\)/.exec(src('renderer.js'))?.[1];
+  assert.ok(katex.renderToString('x').includes(`class="${sel}"`));
+});
+
 test('invalid LaTeX does not render', () => {
   assert.equal(setup().g('katexHtml')('\\frac{', false), null);
 });

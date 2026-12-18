@@ -297,7 +297,7 @@ const INLINE_OVERFLOW = 1.0;
 function inkBox(el) {
   const box = el.getBoundingClientRect();
   let top = Infinity, bottom = -Infinity;
-  for (const st of el.querySelectorAll('.katex-html .strut')) {
+  for (const st of el.querySelectorAll('.katex-strut')) {
     const r = st.getBoundingClientRect();
     top = Math.min(top, r.top);
     bottom = Math.max(bottom, r.bottom);
