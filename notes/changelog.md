@@ -2,6 +2,21 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-17: detection gaps
+User request: solve all known ones (the 4 `todo` tests and the open detection items in plans.md). No `todo` tests are left.
+- **Blocks cut off by the window's edge** are drawn: from the scrollback if there is one, else guessed from the rows on
+  screen. Pairing `$$` rows also no longer counts prose between two blocks as a match.
+- **Fences** are tracked over the whole scrollback (was 200 rows), with lengths and nesting, and on the alternate screen a
+  fence with a language shows whether the screen started inside one.
+- **Math broken by real newlines** (`$a +` / `b$`, Claude Code's own wrapping) is joined and reflowed.
+- **Code without fences:** `$PATH$` in a block with its own background, and `$HOME/$USER`, `${a}${b}`, aren't math.
+- **tmux:** nested splits; blocks, fences and wrapped URLs no longer run on into the pane below. Wrapped URLs also
+  used the window's panes for rows outside it.
+- What can't be told from the screen alone is listed in plans.md.
+- Verified: `npm test`; 5,700 random formulas in WebKit, scrolled (no overlaps, reused overlays equal rebuilt ones); recorded
+  nvim (scrolled into a block) and tmux (three panes). A scan takes 1.0 ms (was 0.9), 1.6 ms with a full scrollback
+  (200x60). Not tried: a live Claude Code session.
+
 ## 2026-12-17: KaTeX rendering bugs
 User request: find and fix all of them. Found by running the real `ui/` in WebKit with a stubbed Tauri bridge (screenshots,
 measured ink, seeded random screens scrolled step by step), then fixed:

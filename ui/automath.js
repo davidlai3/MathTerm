@@ -21,11 +21,15 @@ let autoEls = new Map(); // key (everything but position) -> [{ el, back, top, x
 const htmlCache = new Map(); // `${display}|${tex}` -> KaTeX HTML, or null if it doesn't parse
 
 // No space just inside $, closing $ not followed by a digit (so "$5 and $10" is text).
+// Nor is a closing $ that starts a shell variable: `${a}${b}`, or one after punctuation (`$HOME/$USER`, `"$a"."$b"`).
 // No `│` inside a match, so math can't span an editor's vertical split.
-const INLINE_RX = /\$\$([^$│]+?)\$\$|(?<![\\$])\$(?=[^\s$])([^$│]+?)(?<=\S)\$(?!\$|\d)|\\\((.+?)\\\)|\\\[(.+?)\\\]/g;
+const INLINE_RX = /\$\$([^$│]+?)\$\$|(?<![\\$])\$(?=[^\s$])([^$│]+?)(?<=\S)\$(?!\$|\d|\{)(?!(?<=[/:;,.=@"'-]\$)[A-Za-z_(])|\\\((.+?)\\\)|\\\[(.+?)\\\]/g;
 // A row starting with a block delimiter, optionally after an editor's line number: "  12 $$"
 const BLOCK_OPEN = /^(\s*(?:\d+\s+)?)(\$\$|\\\[)(.*)$/;
 const MAX_BLOCK_ROWS = 30;
+// Inline math left open at the end of a row (complete matches taken out), and how many more rows it may run on.
+const UNCLOSED = /(?<![\\$])\$\$?(?=[^\s$])[^$]*$|\\[([](?!.*\\[)\]])/;
+const MAX_BROKEN = 3;
 // An editor's line number at the start of a row: "  12 "
 const NUM_GUTTER = /^\s*\d+ /;
 // Math may grow into this many empty rows above and below its source (programs like Claude Code put a
@@ -39,11 +43,25 @@ const GROW_MARGIN = 0.25;
 // parentheses are taller than a text row, so at 1.0 `f(x)` shrinks to ~0.86. Text rows have spare padding
 // (lineHeight 1.2); a neighbor's math would collide, so with one it stays at INLINE_OVERFLOW.
 const LONE_OVERFLOW = 1.1;
-// Markdown code: skip rows inside ``` fences (tracked from the top of the viewport) and `inline code`.
-const FENCE = /^\s*(?:\d+\s+)?```/;
-// Rows above the viewport read to know whether its top is inside a fence.
-// ponytail: fixed lookback, a fence opened further up is missed; track fence state per line if that bites.
-const FENCE_LOOKBACK = 200;
+// Markdown code: skip rows inside ``` fences and `inline code`.
+const FENCE = /^\s*(?:\d+\s+)?(`{3,})([^`]*)$/;
+const FENCE_COLS = 40; // a fence is recognized by its row's start: reading only that keeps the whole scrollback cheap
+// The fences open after one more fence row `m`. One with a language (```sh) only ever opens; a bare one closes
+// the innermost fence if it's at least as long, or opens one.
+function fenceStep(open, m) {
+  const len = m[1].length, lang = !!m[2].trim(), top = open[open.length - 1];
+  if (lang) return top?.lang ? [...open, { len, lang }] : [{ len, lang }];
+  if (!top) return [{ len, lang }];
+  return len >= top.len ? open.slice(0, -1) : open;
+}
+
+// Whether LaTeX-looking text really is math, for guesses that have no delimiters of their own: it has an operator
+// or a command, and no words outside \text{..} and the like.
+const WORD_ARGS = /\\(?:text\w*|math\w+|operatorname\*?|begin|end|label|tag|color)\s*\{[^{}]*\}|\\[a-zA-Z]+/g;
+const isProse = (tex) => /\p{L}{3,}|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(tex.replace(WORD_ARGS, ' '));
+const looksLikeMath = (tex) => /[\\^_=<>+*/-]/.test(tex) && !isProse(tex);
+// Text that's math even inside a code block: a command, or a superscript or braced subscript (not `$PATH$`, `$a_b$`).
+const STRONG_MATH = /\\[a-zA-Z]|\^|_\{/;
 
 // TUIs (Claude Code) hide the cursor and move it around while redrawing; only a visible cursor marks the
 // row being edited. But editors hide it briefly during every redraw too (nvim on each keystroke), and a paint
@@ -227,52 +245,85 @@ function underbraceLabels(tex) {
   for (const i of at.reverse()) tex = `${tex.slice(0, i)}_${tex.slice(i)}`;
   return tex;
 }
+// LaTeX whose start is missing: opens the environments and \left's that it closes.
+function reopen(tex) {
+  const open = [];
+  let head = '';
+  for (const m of tex.matchAll(/\\(begin|end)\{([^{}]*)\}|\\(left|right)(?![a-zA-Z])/g)) {
+    if (m[1] === 'begin' || m[3] === 'left') open.push(m[0]);
+    else if (open.length) open.pop();
+    else head = (m[1] ? `\\begin{${m[2]}}` : '\\left.') + head;
+  }
+  return head + tex;
+}
 const unstrip = (tex) => underbraceLabels(tex
   .replace(/(\\[a-zA-Z]+|\bO)!/g, '$1\\!')
   .replace(/(?<!\\),(?=\\(?:times|cdot)(?![a-zA-Z]))|(?<=\\(?:times|cdot)),/g, '\\,')
   .replace(ROWS_ENV, (m, env, body) => m.replace(body, () => body.replace(/(?<!\\)\\(?=\s|$)/g, '\\\\'))));
 
-// Side-by-side panes: tmux and editor vertical splits draw a column of `│` down (nearly) the whole screen.
-// Each pane is scanned as its own column range, so a row holding two panes' text still matches `$$` rows
-// and fences, and the cursor only marks the row as being edited in its own pane.
-// ponytail: only full-height borders. A vertical border inside one half of a top/bottom split isn't seen.
-function paneRanges() {
-  const b = term.buffer.active;
+// Panes: tmux and editor splits draw a column of `│` down (nearly) their whole height, and tmux a row of `─` between
+// panes above each other. Each pane is scanned on its own, so a row holding two panes' text still matches `$$` rows
+// and fences, and the cursor only marks the row as being edited in its own pane. Splits nest, so this recurses.
+// Returns [{ xa, xb, ya, yb }], rows relative to the viewport, ends exclusive.
+function paneRegions(xa = 0, xb = term.cols, ya = 0, yb = term.rows) {
+  const b = term.buffer.active, h = yb - ya, mid = ya + (h >> 1);
   const at = (y, x) => b.getLine(b.viewportY + y)?.getCell(x)?.getChars();
-  const mid = term.rows >> 1, borders = [];
-  for (let x = 1; x < term.cols - 1; x++) {
-    if (at(mid, x) !== '│') continue;
+  const split = (cuts, from, to, sub) => {
+    const out = [];
+    for (const c of [...cuts, to]) { if (c > from) out.push(...sub(from, c)); from = c + 1; }
+    return out;
+  };
+  const cols = [];
+  for (let x = xa + 1; x < xb - 1; x++) {
+    if (at(mid, x) !== '│' && at(mid - 1, x) !== '│') continue; // two rows: one may be a junction
     let n = 0;
-    for (let y = 0; y < term.rows; y++) if (at(y, x) === '│') n++;
-    if (n >= term.rows - 3) borders.push(x); // tmux's status line and junctions may break the column
+    for (let y = ya; y < yb; y++) if (at(y, x) === '│') n++;
+    if (n >= h - Math.min(3, h >> 2)) cols.push(x); // tmux's status line and junctions may break the column
   }
-  const ranges = [];
-  let xa = 0;
-  for (const x of borders) { if (x > xa) ranges.push([xa, x]); xa = x + 1; }
-  ranges.push([xa, term.cols]);
-  return ranges;
+  if (cols.length) return split(cols, xa, xb, (p, q) => paneRegions(p, q, ya, yb));
+  // Only on the alternate screen, where tmux draws: elsewhere a row of `─` is a rule or a box in one program's text.
+  const rows = [];
+  for (let y = ya + 1; b.type === 'alternate' && y < yb - 1; y++) {
+    let x = xa;
+    while (x < xb && /^[─┬┴┼├┤]$/.test(at(y, x) ?? '')) x++;
+    if (x === xb) rows.push(y);
+  }
+  if (rows.length) return split(rows, ya, yb, (p, q) => paneRegions(xa, xb, p, q));
+  return [{ xa, xb, ya, yb }];
 }
 
 function findMath() {
+  const b = term.buffer.active, vy = b.viewportY;
   const cur = editPos(); // cur.row is in buffer coordinates
-  const vy = term.buffer.active.viewportY;
   const found = [];
-  for (const [xa, xb] of paneRanges()) {
-    const inPane = cur && cur.x >= xa && cur.x < xb;
-    for (const f of findIn(xa, xb, inPane ? cur.row - vy : -1)) found.push(Object.assign(f, { xa, xb }));
+  for (const { xa, xb, ya, yb } of paneRegions()) {
+    // A pane filling the window is read a block's length past its edges where there's scrollback, so math reaching
+    // over the top or bottom is found whole.
+    const whole = xa === 0 && xb === term.cols && ya === 0 && yb === term.rows;
+    const lo = whole ? Math.max(0, vy - MAX_BLOCK_ROWS) : vy + ya;
+    const hi = whole ? Math.min(b.length, vy + yb + MAX_BLOCK_ROWS) : vy + yb;
+    const inPane = cur && cur.x >= xa && cur.x < xb && cur.row >= lo && cur.row < hi;
+    for (const f of findIn(xa, xb, lo, hi, ya, inPane ? cur.row - lo : -1)) {
+      f.y += lo - vy; // from here on: viewport rows, possibly off-screen
+      found.push(Object.assign(f, { xa, xb, ya: lo - vy, yb: hi - vy }));
+    }
   }
   const cursor = cur && { y: cur.row - vy, x: cur.x };
   grow(found, cursor);
   centerDisplay(found);
-  return joinRows(found);
+  return joinRows(found).filter((f) => { // a joined row's math may reach MAX_GROW rows out of it
+    const out = f.joined ? MAX_GROW : 0;
+    return f.top + (f.span ?? 1) + out > 0 && f.top - out < term.rows;
+  });
 }
 
-// Matches in columns xa..xb (one pane). cursorRow: viewport row being edited in this pane, or -1.
-function findIn(xa, xb, cursorRow) {
+// Matches in columns xa..xb of buffer rows lo..hi (one pane, starting at viewport row ya). Rows in here, and in what it
+// returns, count from lo. cursorRow: the row being edited, or -1.
+function findIn(xa, xb, lo, hi, ya, cursorRow) {
   const b = term.buffer.active;
   const rows = [];
-  for (let y = 0; y < term.rows; y++) {
-    const line = b.getLine(b.viewportY + y);
+  for (let y = 0; y < hi - lo; y++) {
+    const line = b.getLine(lo + y);
     rows.push(line ? rowCells(line, xa, xb) : { text: '', col: [], wid: [] });
   }
   // Is row y the continuation of row y-1? Across the full width xterm knows (soft wrap). Inside a pane, tmux
@@ -288,39 +339,73 @@ function findIn(xa, xb, cursorRow) {
   const nums = rows.map((r) => NUM_GUTTER.exec(r.text)?.[0].length ?? 0);
   const texty = rows.filter((r) => r.text.trim()).length;
   const gut = rows.map(() => 0); // continuation row -> gutter width cut from it
-  if (texty >= 3 && nums.filter(Boolean).length * 2 >= texty) {
+  const numbered = texty >= 3 && nums.filter(Boolean).length * 2 >= texty;
+  const cutGutter = (y, g) => { const r = rows[y]; rows[y] = { text: r.text.slice(g), col: r.col.slice(g), wid: r.wid.slice(g) }; };
+  if (numbered) {
     for (let y = 1; y < rows.length; y++) {
       const g = nums[y - 1] || gut[y - 1], r = rows[y];
       if (nums[y] || !g || !r.text.trim() || r.text.slice(0, g).trim()) continue;
       gut[y] = g;
-      rows[y] = { text: r.text.slice(g), col: r.col.slice(g), wid: r.wid.slice(g) };
+      cutGutter(y, g);
     }
   }
-  const wrapped = (y) => gut[y] > 0 || (full ? !!b.getLine(b.viewportY + y)?.isWrapped : y > 0 && fills(rows[y - 1]));
+  const wrapped = (y) => gut[y] > 0 || (full ? !!b.getLine(lo + y)?.isWrapped : y > 0 && fills(rows[y - 1]));
   const found = [];
-  const cell = (y, i) => b.getLine(b.viewportY + y)?.getCell(rows[y].col[i]);
+  const cell = (y, i) => b.getLine(lo + y)?.getCell(rows[y].col[i]);
 
-  let fence0 = false;
-  for (let y = Math.max(0, b.viewportY - FENCE_LOOKBACK); y < b.viewportY; y++) {
-    if (FENCE.test(b.getLine(y)?.translateToString(true, xa, xb) ?? '')) fence0 = !fence0;
+  // code[y]: row y is inside a ``` fence, or is one. Read from the top of the scrollback. The text there can itself start
+  // inside a fence (alternate screen, trimmed scrollback). A fence with a language always opens, so an odd number of
+  // bare ones before the first such fence means it did.
+  const fences = [], code = [];
+  for (let y = ya ? lo : 0; y < hi; y++) {
+    const m = FENCE.exec(y < lo ? b.getLine(y)?.translateToString(true, xa, Math.min(xb, xa + FENCE_COLS)) ?? '' : rows[y - lo].text);
+    if (m) fences.push({ y: y - lo, m });
+  }
+  const firstLang = fences.findIndex((f) => f.m[2].trim());
+  let open = firstLang % 2 === 1 ? [{ len: 3, lang: false }] : [];
+  for (let y = 0, i = 0; y < rows.length; y++) {
+    for (; i < fences.length && fences[i].y < y; i++) open = fenceStep(open, fences[i].m);
+    code.push(open.length > 0 || fences[i]?.y === y);
   }
   // Soft-wrapped continuation rows join without a space (a wrap can split a command: `\und` / `erbrace`).
   // An nvim continuation row already had its gutter cut (`gut`), so it isn't cut by `start` again.
   // Rows y..end hold the delimiters (2 characters each) at the start and the end.
-  const blockBody = (y, end, start) => rows.slice(y, end + 1)
-    .map((r, i) => (i && wrapped(y + i) ? '' : ' ') + r.text.slice(gut[y + i] ? 0 : start)).join('').trim().slice(2, -2).trim();
+  const joinText = (y, end, start) => rows.slice(y, end + 1)
+    .map((r, i) => (i && wrapped(y + i) ? '' : ' ') + r.text.slice(gut[y + i] ? 0 : start)).join('').trim();
+
+  // A block whose opening row is above everything we can read (alternate screen, start of the buffer): { end, start, tex },
+  // or null. There's no opener to go by, so the rows from the top to the closing delimiter must look like math.
+  function cutBlock() {
+    if (lo > 0 && !ya) return null; // the rows above are known, and were read
+    for (let y = 0; y < Math.min(rows.length, MAX_BLOCK_ROWS) && !code[y]; y++) {
+      const text = rows[y].text.trim(), close = /(\$\$|\\\])$/.exec(text)?.[0];
+      if (/\$|\\\[/.test(close ? text.slice(0, -2) : text)) return null;
+      if (!close) continue;
+      const start = numbered ? nums[y] : 0;
+      const tex = unstrip(reopen(joinText(0, y, start).slice(0, -2).trim()));
+      if (!looksLikeMath(tex) || !katexHtml(tex, true)) return null;
+      return { end: y, start, tex, bare: text.slice(start).trim() === '$$' || text === '$$' };
+    }
+    return null;
+  }
+  const cut = cutBlock();
+
   // Multi-row $$ ... $$ / \[ ... \] blocks as openRow -> { end, start, tex }. The delimiters may share their rows with
   // the math (`$$\begin{aligned}`), but then it only counts as a block if it parses (tex null: it doesn't).
-  // `$$` opens and closes alike, so when a block's opening row has scrolled off (always possible on the alt screen), its closing `$$` at the top
-  // would pair with the next block's opener and shift every pair below by one. So pair both ways (first
-  // `$$` as an opener, or as a stray closer) and keep the pairing whose bodies parse as LaTeX.
+  // `$$` opens and closes alike, so when a block's opening row is out of reach, its closing `$$` would pair with
+  // the next block's opener and shift every pair below by one. So pair both ways (first `$$` as an opener, or as a stray
+  // closer) and keep the pairing whose bodies parse as LaTeX and aren't prose.
   function pairBlocks(skipFirst) {
     const blocks = new Map();
-    let inFence = fence0, score = 0, first = true;
-    for (let y = 0; y < rows.length; y++) {
-      const text = rows[y].text;
-      if (FENCE.test(text)) { inFence = !inFence; continue; }
-      const open = !inFence && BLOCK_OPEN.exec(text);
+    let score = 0, first = true, y = 0;
+    if (cut && (skipFirst || !cut.bare)) {
+      blocks.set(0, cut);
+      score++;
+      first = false;
+      y = cut.end + 1;
+    }
+    for (; y < rows.length; y++) {
+      const open = !code[y] && BLOCK_OPEN.exec(rows[y].text);
       if (!open) continue;
       const close = open[2] === '$$' ? '$$' : '\\]';
       if (open[3].includes(close)) continue; // one-line math: INLINE_RX's
@@ -330,15 +415,16 @@ function findIn(xa, xb, cursorRow) {
       if (stray) { blocks.set(y, null); continue; }
       const start = open[1].length;
       let oneLine = true; // rows y..k are one soft-wrapped line: also INLINE_RX's
-      for (let k = y + 1; k < Math.min(rows.length, y + MAX_BLOCK_ROWS); k++) {
+      for (let k = y + 1; k < Math.min(rows.length, y + MAX_BLOCK_ROWS) && !code[k]; k++) {
         oneLine &&= wrapped(k);
         const text = rows[k].text.slice(gut[k] ? 0 : start).trim();
         if (!text.endsWith(close)) continue;
         if (oneLine) break;
-        const tex = unstrip(blockBody(y, k, start)), ok = !!katexHtml(tex, true);
+        // the delimiters, 2 characters each, are at the start and the end
+        const tex = unstrip(joinText(y, k, start).slice(2, -2).trim()), ok = !!katexHtml(tex, true);
         if (!ok && !(bare && text === close)) break;
         blocks.set(y, { end: k, start, tex: ok ? tex : null });
-        score += ok ? 1 : -1;
+        score += !ok ? -1 : isProse(tex) ? 0 : 1;
         y = k;
         break;
       }
@@ -348,11 +434,60 @@ function findIn(xa, xb, cursorRow) {
   const asOpener = pairBlocks(false), asCloser = pairBlocks(true);
   const blocks = (asCloser.score > asOpener.score ? asCloser : asOpener).blocks;
 
-  let inFence = fence0;
+  // Programs that wrap text themselves (Claude Code) break lines with real newlines, inside `$..$` too. hard: rows that
+  // continue the row above because math spans the break.
+  const hard = new Set(), inBlock = new Set();
+  const continues = (y) => wrapped(y) || hard.has(y);
+  for (const [y, blk] of blocks) for (let k = y; k <= (blk?.end ?? y); k++) inBlock.add(k);
+  const plain = (y) => y < rows.length && !code[y] && !inBlock.has(y) && rows[y].text.trim() !== '';
   for (let y = 0; y < rows.length; y++) {
-    const { text, col, wid } = rows[y];
-    if (FENCE.test(text)) { inFence = !inFence; continue; }
-    if (inFence) continue;
+    if (plain(y)) joinBroken(y);
+  }
+
+  function joinBroken(y) {
+    const gutter = (k) => (numbered && !gut[k] && rows[k].col[0] === xa ? nums[k] : 0); // not cut yet
+    const part = (k) => rows[k].text.slice(gutter(k)).trim();
+    let text = part(y);
+    if (!UNCLOSED.test(text.replace(INLINE_RX, ' '))) return;
+    for (let k = y + 1; k <= y + MAX_BROKEN && plain(k); k++) {
+      // A quote or comment marker would end up in the math. Text up to the very edge has no space to break at.
+      if (wrapped(k) || /^[>#%│▎|]/.test(part(k)) || /\S$/.test(rows[k - 1].text) || (numbered && !nums[k])) return;
+      const at = text.length;
+      text += ` ${part(k)}`;
+      for (const m of text.matchAll(INLINE_RX)) {
+        if (m.index >= part(y).length || m.index + m[0].length <= at) continue;
+        const tex = unstrip((m[1] ?? m[2] ?? m[3] ?? m[4]).trim());
+        if (!looksLikeMath(tex) || !katexHtml(tex, m[1] !== undefined || m[4] !== undefined)) return;
+        // Line numbers stay visible: the whole line is laid out to the right of them.
+        let top = y;
+        while (top > 0 && continues(top)) top--;
+        for (let j = top; j <= k; j++) if (gutter(j)) cutGutter(j, gutter(j));
+        for (let j = y + 1; j <= k; j++) hard.add(j);
+        return;
+      }
+    }
+  }
+
+  // A code block without fences, as TUIs draw them: a row whose text is all on a background other than the pane's.
+  // The pane's is the default one if a good part of the rows end in it, else (an editor theme) the most common.
+  // ponytail: a code block filling the whole pane looks like a theme, and code with no background at all isn't seen.
+  let paneBg = null;
+  const onPanel = (y) => {
+    const bgAt = (k, x) => { const c = b.getLine(lo + k)?.getCell(x); return c ? cellColor(c, false) : term.options.theme.background; };
+    if (paneBg === null) {
+      const counts = new Map();
+      for (let k = 0; k < rows.length; k++) { const c = bgAt(k, xb - 1); counts.set(c, (counts.get(c) ?? 0) + 1); }
+      const dflt = term.options.theme.background;
+      paneBg = (counts.get(dflt) ?? 0) * 4 >= rows.length ? dflt : [...counts].sort((p, q) => q[1] - p[1])[0][0];
+    }
+    const r = rows[y], n = r.text.trimEnd().length, i = r.text.search(/\S/);
+    const bg = bgAt(y, r.col[i]);
+    return bg !== paneBg && bg === bgAt(y, r.col[n - 1]);
+  };
+
+  for (let y = 0; y < rows.length; y++) {
+    const { col } = rows[y];
+    if (code[y]) continue;
     if (blocks.has(y)) {
       const blk = blocks.get(y);
       if (!blk) continue; // closing `$$` of a block that started above the viewport
@@ -370,7 +505,7 @@ function findIn(xa, xb, cursorRow) {
     }
     // The logical line: this row plus any soft-wrapped continuation rows (long $$..$$ lines wrap).
     let yEnd = y;
-    while (yEnd + 1 < rows.length && wrapped(yEnd + 1)) yEnd++;
+    while (yEnd + 1 < rows.length && continues(yEnd + 1)) yEnd++;
     let gText = '';
     const gCol = [], gWid = [], gRow = [];
     for (let k = y; k <= yEnd; k++) {
@@ -387,20 +522,22 @@ function findIn(xa, xb, cursorRow) {
       if ((gText.slice(0, i0).match(/`/g) || []).length % 2) continue; // inside `inline code`
       if (!katexHtml(tex, display)) continue; // not valid LaTeX: stays source
       const x0 = gCol[i0], x1 = gCol[i1 - 1] + gWid[i1 - 1];
-      const c = b.getLine(b.viewportY + gRow[i0 + (display ? 2 : 1)])?.getCell(gCol[i0 + (display ? 2 : 1)]);
+      if (!STRONG_MATH.test(tex) && onPanel(r0)) continue; // `$PATH$` in a code block
+      const c = b.getLine(lo + gRow[i0 + (display ? 2 : 1)])?.getCell(gCol[i0 + (display ? 2 : 1)]);
       ms.push({ i0, i1, r0, r1, x0, x1, tex, display, c });
     }
-    const g = gut[y + 1] ?? 0; // nvim wrap: the line number isn't text beside the math, and stays visible
+    const x0 = col[0] ?? xa; // past the line number if it was cut (math broken over rows in an editor)
+    const g = x0 > xa ? 0 : gut[y + 1] ?? 0; // nvim wrap: the line number isn't text beside the math, and stays visible
     const alone = ms.length === 1 && !gText.slice(g, ms[0].i0).trim() && !gText.slice(ms[0].i1).trim();
     if (yEnd > y && ms.length && !alone) {
       // A wrapped line with math and text: typeset as one flow over all its rows (see makeReflow), so math
       // straddling the edge renders and the text after it re-wraps. Editing it shows the whole line's source.
-      if (cursorRow < y || cursorRow > yEnd) found.push(reflow(y, yEnd, gText, gRow, gCol, ms));
+      if (cursorRow < y || cursorRow > yEnd) found.push(reflow(y, yEnd, x0, g, gText, gRow, gCol, ms));
     } else {
       for (const m of ms) {
         if (m.r0 === m.r1) found.push({ y: m.r0, rows: 1, x0: m.x0, x1: m.x1, tex: m.tex, display: m.display, c: m.c });
         // wrapped across rows alone: nothing else shares those rows, so covering them full-width is safe
-        else found.push({ y: m.r0, rows: m.r1 - m.r0 + 1, x0: xa + g, x1: xb, pad: m.x0 - xa - g, wrapped: true,
+        else found.push({ y: m.r0, rows: m.r1 - m.r0 + 1, x0: x0 + g, x1: xb, pad: m.x0 - x0 - g, wrapped: true,
           tex: m.tex, display: m.display, c: m.c });
       }
     }
@@ -409,7 +546,12 @@ function findIn(xa, xb, cursorRow) {
   return found;
 
   // The reflow item for logical line rows y..yEnd: its text (as styled runs) and math, in order.
-  function reflow(y, yEnd, gText, gRow, gCol, ms) {
+  function reflow(y, yEnd, x0, g, gText, gRow, gCol, ms) {
+    // Lines broken by the program keep to the width it broke them at, and to its indent.
+    const broken = hard.has(y + 1);
+    const ends = rows.slice(y, yEnd + 1).map((r) => { const n = r.text.trimEnd().length; return n ? r.col[n - 1] + r.wid[n - 1] : 0; });
+    const x1 = broken ? Math.max(...ends) : xb;
+    const hang = g || (broken ? rows[y + 1].text.search(/\S/) : 0);
     const segs = [];
     // Whitespace spanning a row break is one space: nvim (`linebreak`) pads the wrapped row to the edge
     // and indents the continuation by its number gutter. No whitespace there (a word split) stays joined.
@@ -425,7 +567,7 @@ function findIn(xa, xb, cursorRow) {
       const runs = [];
       for (let i = a; i < z; i++) {
         if (drop.has(i)) continue;
-        const c = b.getLine(b.viewportY + gRow[i])?.getCell(gCol[i]);
+        const c = b.getLine(lo + gRow[i])?.getCell(gCol[i]);
         if (c) pushRun(runs, cellStyle(c), gText[i]);
       }
       if (runs.length) segs.push({ runs });
@@ -439,17 +581,16 @@ function findIn(xa, xb, cursorRow) {
     }
     text(at, gText.trimEnd().length);
     // What's left over after the text looks like the end of the line's last row.
-    const cz = b.getLine(b.viewportY + yEnd)?.getCell(xb - 1);
+    const cz = b.getLine(lo + yEnd)?.getCell(xb - 1);
     const bg = cz ? cellColor(cz, false) : term.options.theme.background;
-    const hang = gut[y + 1]; // nvim continuation rows start past the number gutter
-    return { reflow: true, y, rows: yEnd - y + 1, x0: xa, x1: xb, segs, bg, hang,
-      key: JSON.stringify(['reflow', xb - xa, yEnd - y, bg, hang, segs]) };
+    return { reflow: true, y, rows: yEnd - y + 1, x0, x1, segs, bg, hang,
+      key: JSON.stringify(['reflow', x1 - x0, yEnd - y, bg, hang, segs]) };
   }
 }
 
 // Display math is centered on the window when its rows, grown ones included, hold nothing
 // else. An editor's line-number gutter may sit to the left: it stays visible and the math is centered in
-// the rest. Centered within its pane when the screen is split (see paneRanges). Anything else on those rows
+// the rest. Centered within its pane when the screen is split (see paneRegions). Anything else on those rows
 // (text beside a one-line $$..$$) keeps the source position.
 function centerDisplay(found) {
   const b = term.buffer.active;
@@ -546,7 +687,7 @@ function grow(found, cursor) {
   for (const f of found) {
     const isTaken = (y) => taken.has(`${f.xa}:${y}`);
     const editing = (y) => cursor && y === cursor.y && cursor.x >= f.xa && cursor.x < f.xb;
-    const free = (y, x0, x1) => y >= 0 && y < term.rows && !editing(y) && !isTaken(y) &&
+    const free = (y, x0, x1) => y >= f.ya && y < f.yb && !editing(y) && !isTaken(y) &&
       (b.getLine(b.viewportY + y)?.translateToString(true, x0, x1) ?? '').trim() === '' && hasBg(y, x0, x1, matchBg(f));
     if (f.reflow) { f.top = f.y; f.span = f.rows; continue; } // keeps exactly its rows
     const last = f.y + f.rows - 1;

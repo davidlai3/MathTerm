@@ -1,7 +1,6 @@
 // Auto-detect tests: ui/automath.js runs against a real (headless) xterm buffer, with renderer.js's
 // DOM helpers stubbed. Covers detection and layout decisions (findMath: what's typeset, where, how many
 // rows), not pixels: overlay sizing needs the webview (`npm run shot`).
-// `todo` tests are known bugs (notes/plans.md): they report but don't fail the run. Drop `todo` when fixed.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -173,7 +172,7 @@ test('block with the cursor inside shows source', async () => {
 
 test('block whose opener scrolled off: stray closer does not shift later pairs', async () => {
   const f = await setup().screen(['x^2', '$$', 'where $a$ is real', '$$', '\\frac{a}{b}', '$$'], { cursor: false });
-  assert.deepEqual(texs(f).sort(), ['\\frac{a}{b}', 'a'], 'the block, plus the inline $a$ in the prose row');
+  assert.deepEqual(texs(f).sort(), ['\\frac{a}{b}', 'a', 'x^2'], 'both blocks, plus the inline $a$ in the prose row');
 });
 
 test('soft-wrapped block row joins without a space', async () => {
@@ -348,8 +347,8 @@ test('a joined row keeps each part\'s own background', async () => {
 });
 
 test('display math does not spread its background over other cells', async () => {
-  const [f] = await setup().screen(['', '\x1b[44m $$x$$ \x1b[0m', '']);
-  assert.deepEqual([f.centered, f.x0, f.x1, f.top, f.span], [undefined, 1, 6, 1, 1]);
+  const [f] = await setup().screen(['', '\x1b[44m $$x^2$$ \x1b[0m', '']);
+  assert.deepEqual([f.centered, f.x0, f.x1, f.top, f.span], [undefined, 1, 8, 1, 1]);
 });
 
 test('a number gutter with its own background does not stop centering', async () => {
@@ -357,28 +356,92 @@ test('a number gutter with its own background does not stop centering', async ()
   assert.deepEqual([f.centered, f.x0, f.x1], [true, 5, 80]);
 });
 
-// ---- known bugs (notes/plans.md) ----
+// ---- math the screen gives only part of, or hints at ----
 
-
-
-test('fence opened beyond FENCE_LOOKBACK rows up', { todo: 'automath.js: FENCE_LOOKBACK' }, async () => {
-  const lines = ['```', ...Array.from({ length: 250 }, (_, i) => `code ${i}`), '$x$'];
+test('fence opened far up in the scrollback', async () => {
+  const lines = ['```', ...Array.from({ length: 900 }, (_, i) => `code ${i}`), '$x$'];
   assert.deepEqual(await setup({ rows: 10 }).screen(lines), []);
 });
 
-test('$$ block cut off at the top does not show its body raw', { todo: 'plans.md: Scroll flicker' }, async () => {
+test('a fence with a language always opens: the screen started inside another one', async () => {
+  const f = await setup().screen(['\x1b[?1049h\x1b[Hcode $a$', '```', 'then $x$', '```sh', 'echo $b$', '```', '$y$'], { cursor: false });
+  assert.deepEqual(texs(f), ['x', 'y']);
+});
+
+test('$$ block cut off at the top of the screen', async () => {
   const f = await setup().screen(['\\frac{a}{b}', '$$', 'text'], { cursor: false });
-  assert.ok(f.some((x) => x.tex === '\\frac{a}{b}'));
+  assert.deepEqual(f.map((x) => [x.y, x.rows, x.tex]), [[0, 2, '\\frac{a}{b}']]);
 });
 
-test('\\[ block whose \\[ is off-screen', { todo: 'plans.md: Scroll flicker' }, async () => {
+test('\\[ block whose \\[ is off-screen', async () => {
   const f = await setup().screen(['x^2', '\\]', 'text'], { cursor: false });
-  assert.ok(f.some((x) => x.tex === 'x^2'));
+  assert.deepEqual(f.map((x) => [x.y, x.rows, x.tex]), [[0, 2, 'x^2']]);
 });
 
-test('code block without fences (shared background) is skipped', { todo: 'plans.md: Code without fences' }, async () => {
+test('cut-off block: environments and \\left opened above are reopened, line numbers are not math', async () => {
+  const f = await setup().screen(['  7 c &= d \\\\', '  8 e &= f', '  9 \\end{aligned} \\right)', ' 10 $$', ' 11 text'], { cursor: false });
+  assert.equal(f[0].tex.replace(/\s+/g, ' '), '\\left.\\begin{aligned}c &= d \\\\ e &= f \\end{aligned} \\right)');
+});
+
+test('text above a $$ still being written is not a cut-off block', async () => {
+  assert.deepEqual(await setup().screen(['The result is x = 1', '$$', '\\frac{a'], { cursor: false }), []);
+  assert.deepEqual(await setup().screen(['结果 = 1', '$$', '\\frac{a'], { cursor: false }), []);
+});
+
+test('scrolled back: a block reaching past the top or bottom of the window is whole', async () => {
+  const t = setup({ rows: 6 });
+  const lines = ['intro', '$$', '\\begin{aligned}', 'a &= b \\\\', 'c &= d', '\\end{aligned}', '$$', ...Array(12).fill('text')];
+  await t.screen(lines);
+  const at = (top) => { t.term.scrollToLine(top); return t.g('findMath')().map((f) => [f.y, f.rows]); };
+  assert.deepEqual(at(3), [[-2, 6]]);
+  assert.deepEqual(at(0), [[1, 6]]);
+  assert.deepEqual(at(7), [], 'fully off-screen: nothing to draw');
+});
+
+test('code block without fences (own background): variables are not math, real math is', async () => {
   const bg = '\x1b[48;5;236m';
   assert.deepEqual(await setup().screen([`${bg}echo $PATH$ ok\x1b[0m`, `${bg}x=$y$\x1b[0m`]), []);
+  assert.deepEqual(texs(await setup().screen(['text', `${bg}is $x^2$ ok\x1b[0m`, 'text'])), ['x^2']);
+});
+
+test('a background painted everywhere (an editor theme) is not a code block', async () => {
+  const f = await setup({ rows: 4, cols: 20 }).screen(Array(4).fill(`\x1b[48;5;236m${'see $x$'.padEnd(20)}\x1b[0m`), { cursor: false });
+  assert.equal(f.length, 4);
+});
+
+test('shell variables side by side are not math', async () => {
+  assert.deepEqual(await setup().screen(['cd $HOME/$USER', 'echo "$a"."$b" ${x}${y} $(p)/$(q)', 'scp $host:$dir .']), []);
+  assert.deepEqual(texs(await setup().screen(['the $n$th and $k$-means'])), ['n', 'k']);
+});
+
+test('inline math broken over rows by a real newline reflows, keeping the indent', async () => {
+  const [f, ...rest] = await setup({ cols: 60 }).screen(['● We know that $\\alpha + \\beta', '  = \\gamma$ holds here.', '  Next row.']);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([f.reflow, f.y, f.rows, f.x0, f.x1], [true, 0, 2, 0, 30]);
+  assert.deepEqual(f.parts.map((p) => p.replace(/\s+/g, ' ')), ['● We know that ', '\\alpha + \\beta = \\gamma', ' holds here.']);
+});
+
+test('math broken over rows in a numbered editor keeps the line numbers', async () => {
+  const [f] = await setup({ cols: 60 }).screen(['  1 Intro', '  2 so $a^2 +', '  3 b^2$ ok', '  4 end']);
+  assert.deepEqual([f.reflow, f.y, f.rows, f.x0], [true, 1, 2, 4]);
+  assert.deepEqual(f.parts.map((p) => p.replace(/\s+/g, ' ')), ['so ', 'a^2 + b^2', ' ok']);
+});
+
+test('a dollar amount does not pair with math on the next row', async () => {
+  assert.deepEqual(texs(await setup().screen(['it costs $5 or', 'so, not$ much, $x$'])), ['x']);
+  assert.deepEqual(await setup().screen(['> so $a +', '> b$ ok']), [], 'a quote marker would end up in the math');
+});
+
+test('tmux: panes split inside one half, and blocks on both sides of a horizontal split', async () => {
+  const t = setup({ rows: 21, cols: 41 });
+  const row = (y) => (y === 10 ? '─'.repeat(20) + '┴' + '─'.repeat(20)
+    : y < 10 ? (['$$', 'x^2', '$$'][y - 2] ?? '').padEnd(20) + '│' + (['$$', 'y^2', '$$'][y - 3] ?? '')
+      : y === 12 ? '```' : y === 13 ? '$no$' : y === 20 ? '[0] status' : '');
+  const f = await t.screen(['\x1b[?1049h\x1b[H' + row(0), ...Array.from({ length: 20 }, (_, y) => row(y + 1))], { cursor: false });
+  assert.deepEqual(f.map((x) => [x.tex, x.y, x.x0 >= 21]), [['x^2', 2, false], ['y^2', 3, true]]);
+  const u = setup({ rows: 21, cols: 41 });
+  const g = await u.screen(['\x1b[?1049h\x1b[H```', 'code', ...Array(6).fill(''), '─'.repeat(41), 'see $z$'], { cursor: false });
+  assert.deepEqual(texs(g), ['z'], 'a fence does not reach into the pane below');
 });
 
 test('wrapped display math alone on an nvim-numbered line gets its full rows and the blank lines', async () => {

@@ -15,9 +15,19 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
   have the source's background (`hasBg`).
 - `\tag` is placed right after the equation. Automatic numbers (`align`, `equation`) aren't shown: KaTeX counts them
   per page, so they'd change while scrolling. `\label` is ignored.
-- **Panes:** full-height vertical `│` borders (tmux, editor splits) split the screen into column ranges that
-  are scanned separately (`paneRanges`, `findIn`). Inside a pane, a row reaching the pane's edge continues
-  on the next row.
+- **Panes:** vertical `│` borders (tmux, editor splits), and on the alternate screen rows of `─` (tmux), split the screen
+  into regions that are scanned separately, nested splits included (`paneRegions`, `findIn`). Inside a pane, a row
+  reaching the pane's edge continues on the next row.
+- **Past the window's edges:** with one pane, up to `MAX_BLOCK_ROWS` rows of scrollback above and below are read too,
+  so a block reaching over an edge is drawn whole and clipped. Where nothing can be read above (alternate screen), a
+  closing `$$` / `\]` whose rows up to the top look like math (`looksLikeMath`: an operator or command, no words) is
+  a cut-off block (`cutBlock`); environments and `\left` opened off-screen are reopened (`reopen`).
+- **Broken lines:** inline math spanning real newlines (Claude Code wraps its own text) joins up to `MAX_BROKEN` more
+  rows if it parses and looks like math (`joinBroken`), then reflows within the width and indent of those rows. Line
+  numbers stay visible.
+- **Code:** ``` fences are tracked from the top of the scrollback (`fenceStep`). One with a language only ever opens, which also
+  tells whether the screen started inside a fence. On a row with its own background (a TUI's code block, `onPanel`)
+  only math with a command, `^` or `_{` is typeset.
 - **Display math** is centered on the window when nothing else shares its rows (`centerDisplay`).
 - **Growing:** a match may take up to `MAX_GROW` (3) empty rows above and below it (empty under its columns,
   not the cursor row, not another match). Display math uses all of them; inline math grows symmetrically so
@@ -34,8 +44,7 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
 - A match becomes an absolutely positioned overlay covering the source's cells (plus grown rows), using the source cell's
   foreground/background (default palette, 256-color cube or RGB, honoring inverse). Math is scaled to fit,
   with inline allowed `INLINE_OVERFLOW`.
-- Skipped: the cursor row, and any block containing it (so you can edit the source); rows inside ``` fences
-  (tracked from the top of the viewport); matches inside `inline code` (odd backtick count before them);
+- Skipped: the cursor row, and any block containing it (so you can edit the source); rows inside ``` fences; matches inside `inline code` (odd backtick count before them);
   cells marked `raw`; anything KaTeX fails to parse (after one retry with `\<digit>` as `\\<digit>`: markdown
   renderers like Claude Code's print a matrix's `\\` row break as `\`); matches crossing `│` (editor splits).
 - **Ignore list** (`autoDetectIgnore`, default `*.tex`, `*.sty`, `*.cls`): detection pauses while the

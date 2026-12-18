@@ -37,8 +37,7 @@ npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
 
 - `test/automath.test.js` loads `ui/themes.js` + `ui/automath.js` into a `vm` context with a real
   `@xterm/headless` terminal and stubs for renderer.js's DOM helpers, writes text and asserts on `findMath()`.
-  It tests detection and layout decisions, not pixels (use `npm run shot` for those). Known bugs are
-  `todo` tests: they're reported but don't fail; drop `todo` once fixed. Values from the vm are another
+  It tests detection and layout decisions, not pixels (use `npm run shot` for those). Values from the vm are another
   realm's arrays, so the harness JSON-clones them before `deepEqual`.
 - Debug capture (dev builds only, `npm start`; `npm run app` has none): Cmd-Shift-D saves every chunk of pty output since the window opened (with the size it
   arrived at) plus the current screen to `~/mathterm-debug-<time>.jsonl`. `node test/replay.js <file>` replays

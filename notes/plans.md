@@ -4,9 +4,8 @@ Roughly in priority order:
 
 ## Terminal basics
 
-- **tmux split windows: fixed for side-by-side panes** (see [changelog.md](changelog.md)). Left: vertical
-  borders inside one half of a top/bottom split and fences/blocks across a horizontal split (rows above and
-  below a `─` border are still one column range).
+- tmux split windows: done, nested splits included (see [changelog.md](changelog.md)). Left: borders that aren't plain
+  `│` / `─` lines (`pane-border-lines double` / `heavy`, `pane-border-status`).
 
 ## Performance
 
@@ -39,7 +38,7 @@ Roughly in priority order:
      row's parsed result and reuse it while the row's text is the same (`translateToString` per row as
      the key is cheaper than per-cell reads), or only rescan rows xterm reports as changed (`onRender`'s
      `start`/`end`).
-  4. *Fixed costs per scan:* the 200-row fence lookback (`translateToString` per row, normal buffer only),
+  4. *Fixed costs per scan:* the fence lookback (whole scrollback, first 40 columns) (`translateToString` per row, normal buffer only),
      `pairBlocks` run twice, and `grow`/`centerDisplay` reading neighbor rows. Small each, but paid on every frame.
   5. ~~*Moving overlays.*~~ Done: placed with `transform` (2026-11-14). xterm itself now renders with WebGL.
   6. *DOM weight.* Each overlay is a full KaTeX tree. A long chat with many equations on screen means
@@ -51,9 +50,8 @@ Roughly in priority order:
 
 The mode exists (see [auto-detect.md](auto-detect.md)). Still to do:
 
-- **Scroll flicker in Claude Code: fixed for `$$` blocks cut off at the top** (see [changelog.md](changelog.md)). Still open: a
-  block cut off at the top shows its partial body raw; a `\[` block whose `\[` is off-screen; on the alt
-  screen there's no scrollback to recover fence state from.
+- **Blocks cut off at the top: done** where the rest can be read or guessed. Left, as it can't be known: on the
+  alternate screen, a cut inside a `{..}` argument (stays source), or a lone bare ``` fence (taken as an opener).
 - **BUG (user report, screenshot): Claude Code strips backslash escapes before punctuation.** Its markdown
   renderer treats `\,` `\!` `\;` `\{` `\}` `\\` as escapes, so `\sin\!\left(` arrives as `\sin!\left(`, and
   `\frac12 s(s-1)\,\pi^{-s/2}` arrives as `...(s-1),\pi...` (rendered as a literal "!" and ","). This answers the
@@ -65,18 +63,15 @@ The mode exists (see [auto-detect.md](auto-detect.md)). Still to do:
 - **Claude Code, partly verified** (user screenshot): one-line `$$..$$` display math survives its markdown
   rendering with backslashes and `_` intact. Still unchecked: inline `$..$` and `\(..\)`. In that sample the
   model wrote inline math as Unicode (`Yₙ`) rather than LaTeX.
-- **Code without fences.** TUIs that render code blocks without backticks (Claude Code included) give no hint,
-  so `$var$`-like text inside them can be typeset. Possible heuristic: skip rows whose cells share a
-  code-block background color.
+- **Code without fences: done** for code blocks with their own background, and for shell variables side by side
+  (`$HOME/$USER`). Left: a lone `$PATH$` with no fence and no background looks exactly like the math `$AB$`, and a
+  code block filling the whole pane looks like an editor theme. The cost: `$x$` in a highlighted line stays source.
 - **Tight fit.** Inline math with text directly above and below has only its row.
-- Stacked equations with no blank row between them get no extra room and stay small. Wrapped inline math
-  (sharing rows with prose) is still skipped.
+- Stacked equations with no blank row between them get no extra room and stay small.
 
 ## Smaller items
 
-1. **Line wrap.** Auto-detect: fixed for soft wraps (reflow, see [changelog.md](changelog.md)). Not handled:
-   programs that wrap with real newlines (Claude Code's own wrapping), where `$x+` / `y$` never match.
-   Untested there.
+1. Line wrap: done for soft wraps and for real newlines inside inline math (see [auto-detect.md](auto-detect.md)).
 2. **Selection / copy.** Copying a math region yields spaces. Could put the LaTeX source on the clipboard.
 3. Later: tabs/splits.
 4. Linux support: see [cross-platform.md](cross-platform.md).

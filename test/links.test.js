@@ -1,4 +1,4 @@
-// Plain-URL links (ui/links.js) on a headless xterm, with automath.js loaded for rowCells / paneRanges.
+// Plain-URL links (ui/links.js) on a headless xterm, with automath.js loaded for rowCells / paneRegions.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
