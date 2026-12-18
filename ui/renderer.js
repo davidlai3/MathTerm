@@ -310,15 +310,16 @@ function inkBox(el) {
 
 // Scale `inner` (an absolutely positioned child at top 0) so its ink fits width w and the room top..bottom (px from
 // its parent's top), with its baseline on `base` or as close as the room allows; base null: centered in the room.
-// Returns the fitted width.
+// Returns the fitted width and the scale.
 function fitInk(inner, w, top, bottom, base) {
+  inner.style.transform = ''; // measured unscaled
   const r = inner.getBoundingClientRect(), ink = inkBox(inner);
   const s = Math.min(1, w / r.width, (bottom - top) / (ink.bottom - ink.top));
   const at = (v) => (v - r.top) * s; // scaled from its top left corner
   const y = base === null ? (top + bottom - at(ink.top) - at(ink.bottom)) / 2
     : Math.max(top - at(ink.top), Math.min(bottom - at(ink.bottom), base - at(ink.base)));
   inner.style.transform = `translateY(${y}px) scale(${s})`;
-  return r.width * s;
+  return { width: r.width * s, scale: s };
 }
 
 initOsc52(term, (text) => invoke('copy', { text }).catch((e) => flash(`clipboard: ${e}`, 4000)));

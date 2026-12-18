@@ -716,6 +716,22 @@ function inkRoom({ up, span, overflow, rows = 1 }, ch) {
   return [(up ? GROW_MARGIN - up : 0) * ch, (rows + (down ? down - GROW_MARGIN : 0)) * ch];
 }
 
+// Inline math without the commands that ask for display size, which is taller than a text row.
+const compact = (tex) => tex.replace(/\\d(frac|binom)(?![a-zA-Z])/g, '\\$1').replace(/\\displaystyle(?![a-zA-Z])/g, '');
+
+// Renders `tex` into `inner` and fits it (see fitInk). Returns the width. Inline math that would have to shrink gives
+// up its display-size fractions first: one \dfrac made the whole formula ~60% size.
+function drawMath(inner, { tex, display }, ...room) {
+  inner.innerHTML = katexHtml(tex, display);
+  let fit = fitInk(inner, ...room);
+  const small = display ? tex : compact(tex);
+  if (fit.scale < 1 && small !== tex) {
+    inner.innerHTML = katexHtml(small, display);
+    fit = fitInk(inner, ...room);
+  }
+  return fit.width;
+}
+
 // A joined row (see joinRows): math and text laid out left to right, each part right after the previous.
 function makeJoined(item, cw, ch) {
   const el = document.createElement('div');
@@ -735,10 +751,9 @@ function makeJoined(item, cw, ch) {
       for (const r of p.runs) inner.appendChild(runSpan(r, item.bg, tm));
       x += p.cols * cw;
     } else {
-      inner.innerHTML = katexHtml(p.tex, p.display);
       inner.style.color = p.fg;
       const [top, bottom] = inkRoom(p, ch); // grown math may extend past the 1-row box
-      const w = fitInk(inner, p.cols * cw, top, bottom, tm.base);
+      const w = drawMath(inner, p, p.cols * cw, top, bottom, tm.base);
       if (p.bg !== item.bg) {
         const back = document.createElement('div');
         Object.assign(back.style, { left: `${x}px`, top: 0, width: `${w}px`, height: '100%', background: p.bg });
@@ -786,18 +801,17 @@ function makeReflow(item, cw, ch) {
     box.className = 'auto-inline';
     Object.assign(box.style, { height: `${ch}px`, background: sg.bg === item.bg ? '' : sg.bg });
     const inner = document.createElement('div');
-    inner.innerHTML = katexHtml(sg.tex, sg.display);
     inner.style.color = sg.fg;
     box.appendChild(inner);
     addToWord(box);
     word.style.whiteSpace = 'nowrap';
-    boxes.push(inner);
+    boxes.push([inner, sg]);
   }
   el.appendChild(flow);
   autoLayer.appendChild(el);
-  for (const inner of boxes) {
+  for (const [inner, sg] of boxes) {
     const [top, bottom] = inkRoom({ span: 1, overflow: INLINE_OVERFLOW }, ch);
-    inner.parentNode.style.width = `${fitInk(inner, w, top - tm.shift, bottom - tm.shift, tm.base - tm.shift)}px`;
+    inner.parentNode.style.width = `${drawMath(inner, sg, w, top - tm.shift, bottom - tm.shift, tm.base - tm.shift)}px`;
   }
   if (flow.getBoundingClientRect().height > h + 0.5) { el.remove(); return null; }
   return el;
@@ -815,7 +829,6 @@ function makeOverlay(item, cw, ch) {
     color: item.c ? cellColor(item.c, true) : term.options.theme.foreground, background: matchBg(item),
   });
   const inner = document.createElement('div');
-  inner.innerHTML = katexHtml(item.tex, item.display);
   const pad = (item.pad || 0) * cw; // wrapped lines: keep the source's indent
   if (pad) inner.style.left = `${pad}px`;
   el.appendChild(inner);
@@ -824,7 +837,7 @@ function makeOverlay(item, cw, ch) {
   const [top, bottom] = inkRoom({ ...item, up }, ch).map((v) => v + up * ch); // from the overlay's top
   // On a row with text the math lines up with that text's baseline; on rows of its own it's centered in them.
   const onRow = item.rows === 1 && !item.centered;
-  const w = fitInk(inner, W - pad, top, bottom, onRow ? up * ch + textMetrics(cw, ch).base : null);
+  const w = drawMath(inner, item, W - pad, top, bottom, onRow ? up * ch + textMetrics(cw, ch).base : null);
   const block = item.display && item.rows > 1 && !item.wrapped;
   if (item.centered || block) inner.style.left = `${(W - w) / 2}px`;
   return el;

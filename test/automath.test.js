@@ -264,6 +264,13 @@ test('unstrip repairs eaten escapes', () => {
   assert.equal(u('a\\ b'), 'a\\ b', 'control space outside environments is left alone');
 });
 
+test('compact drops display-size commands only', () => {
+  const c = setup().g('compact');
+  assert.equal(c('\\dfrac{\\lambda}{\\mu}x + \\dbinom{n}{k}'), '\\frac{\\lambda}{\\mu}x + \\binom{n}{k}');
+  assert.equal(c('\\displaystyle\\sum_i x_i'), '\\sum_i x_i');
+  assert.equal(c('\\tfrac12 \\delta'), '\\tfrac12 \\delta');
+});
+
 test('ignore list matches argument basenames', () => {
   const t = setup();
   const m = t.g('ignoreMatch');

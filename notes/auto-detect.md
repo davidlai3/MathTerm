@@ -10,6 +10,8 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
 - **Position:** math on a row with text sits on that text's baseline (`textMetrics`), moved only as far as needed to
   keep its ink inside its room (`inkRoom`, `fitInk`). Ink and baseline come from KaTeX's `.katex-strut` elements
   (a class name KaTeX has renamed before: a test checks it). Math on rows of its own is centered in them.
+- Inline math that would have to shrink is first rendered without `\dfrac` / `\dbinom` / `\displaystyle`
+  (`drawMath`, `compact`).
 - **Two layers:** every overlay's background is a separate element in `backLayer`, under all the math (`autoLayer`),
   so math reaching past its row isn't cut off by the next overlay. Overlays only center or grow over cells that
   have the source's background (`hasBg`).

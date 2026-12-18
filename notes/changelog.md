@@ -2,6 +2,11 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-17: inline \dfrac no longer shrinks the whole formula
+- User report: `$E[..] = \dfrac{\lambda}{\mu}(..)$` rendered tiny. `\dfrac` is ~1.6 rows tall and inline math usually has one,
+  so the whole formula was scaled to 62%. Now `\dfrac`, `\dbinom` and `\displaystyle` are dropped when the formula doesn't
+  fit at full size (the reported line: 100%), and kept where there's room.
+
 ## 2026-12-17: detection gaps
 User request: solve all known ones (the 4 `todo` tests and the open detection items in plans.md). No `todo` tests are left.
 - **Blocks cut off by the window's edge** are drawn: from the scrollback if there is one, else guessed from the rows on
