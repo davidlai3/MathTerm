@@ -5,7 +5,16 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
 - After every render, scroll, resize or cursor move (coalesced to one per animation frame), every viewport row is
   read cell by cell (with a string-index to cell-column map, so wide characters line up) and matched for
   `$..$`, `$$..$$`, `\(..\)`, `\[..\]` (no space just inside `$`, closing `$` not followed by a digit). Rows that are only `$$` or `\[` (optionally
-  after an editor line number) open a multi-row block, up to 30 rows.
+  after an editor line number) open a multi-row block, up to 30 rows. The delimiters may share their rows with the math
+  (`$$\begin{aligned}` ... `\end{aligned}$$`), but then it's only a block if the whole thing parses.
+- **Position:** math on a row with text sits on that text's baseline (`textMetrics`), moved only as far as needed to
+  keep its ink inside its room (`inkRoom`, `fitInk`). Ink and baseline come from KaTeX's `.katex-strut` elements
+  (a class name KaTeX has renamed before: a test checks it). Math on rows of its own is centered in them.
+- **Two layers:** every overlay's background is a separate element in `backLayer`, under all the math (`autoLayer`),
+  so math reaching past its row isn't cut off by the next overlay. Overlays only center or grow over cells that
+  have the source's background (`hasBg`).
+- `\tag` is placed right after the equation. Automatic numbers (`align`, `equation`) aren't shown: KaTeX counts them
+  per page, so they'd change while scrolling. `\label` is ignored.
 - **Panes:** full-height vertical `│` borders (tmux, editor splits) split the screen into column ranges that
   are scanned separately (`paneRanges`, `findIn`). Inside a pane, a row reaching the pane's edge continues
   on the next row.

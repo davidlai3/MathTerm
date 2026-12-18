@@ -273,11 +273,6 @@ test('ignore list matches argument basenames', () => {
   assert.equal(m('vim My Paper.TEX'), 'Paper.TEX', 'ps does not quote: a name with spaces still matches');
 });
 
-test('ink is measured with a class KaTeX really uses', () => {
-  const sel = /querySelectorAll\('\.(katex-strut)'\)/.exec(src('renderer.js'))?.[1];
-  assert.ok(katex.renderToString('x').includes(`class="${sel}"`));
-});
-
 test('invalid LaTeX does not render', () => {
   assert.equal(setup().g('katexHtml')('\\frac{', false), null);
 });
@@ -286,6 +281,80 @@ test('a row break printed as one backslash (markdown ate one) still renders', ()
   const k = setup().g('katexHtml');
   assert.ok(k('\\begin{pmatrix}0.1&0.2\\0.3&0.4\\end{pmatrix}', true));
   assert.equal(k('\\0', false), k('\\\\0', false)); // only ever retried as \\, never altered otherwise
+});
+
+// ---- KaTeX rendering ----
+
+test('invalid LaTeX stays source, beside valid math too', async () => {
+  const f = await setup().screen(['bad $\\foo$ then $x$ end']);
+  assert.deepEqual(f.map((x) => x.parts), [['x', ' end']]);
+});
+
+test('ink is measured with a class KaTeX really uses', () => {
+  const sel = /querySelectorAll\('\.(katex-strut)'\)/.exec(src('renderer.js'))?.[1];
+  assert.ok(katex.renderToString('x').includes(`class="${sel}"`));
+});
+
+test('\\label is dropped, \\href renders, other untrusted commands stay source', () => {
+  const k = setup().g('katexHtml');
+  assert.ok(k('a=b \\label{eq:1}', true));
+  assert.ok(!k('a=b \\label{eq:1}', true).includes('>eq'));
+  assert.ok(k('\\href{http://a.b}{x}', false).includes('<a '));
+  assert.equal(k('\\includegraphics{a.png}', false), null);
+});
+
+test('$$ block with content on its delimiter rows', async () => {
+  const [f] = await setup().screen(['$$\\begin{aligned}', 'a &= b \\\\', 'c &= d', '\\end{aligned}$$']);
+  assert.deepEqual([f.y, f.rows, f.display], [0, 4, true]);
+  assert.equal(f.tex.replace(/\s+/g, ' '), '\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}');
+  const g = await setup().screen(['\\[ x = y', '+ z \\]', '', '$$', 'w$$']);
+  assert.deepEqual(g.map((x) => [x.y, x.rows, x.tex.replace(/\s+/g, ' ')]), [[0, 2, 'x = y + z'], [3, 2, 'w']]);
+});
+
+test('a $$ that only looks like an opener leaves the rows after it alone', async () => {
+  const f = await setup().screen(['$$ is the pid \\foo', 'where $a$', 'also $$']);
+  assert.deepEqual(texs(f), ['a']);
+});
+
+test('markdown table cells keep their columns', async () => {
+  const f = await setup().screen(['| $x$ | 2 | $y$ z |']);
+  assert.deepEqual(f.map((x) => [x.x0, x.x1]), [[2, 5], [12, 17]]);
+});
+
+test('a box reaching the pane edge is not a wrapped line', async () => {
+  const rows = 8, lines = Array.from({ length: rows - 1 }, (_, y) => (
+    y === 2 ? '│ see $x$ and      │' : y === 3 ? '│ more $y$ text    │' : ''.padEnd(20)) + '│ right');
+  const f = await setup({ rows, cols: 40 }).screen(lines, { cursor: false });
+  assert.ok(f.length === 2 && f.every((x) => x.joined));
+});
+
+test('math and redrawn text keep dim, bold-bright, strikethrough and hidden', async () => {
+  const t = setup();
+  await t.write('\x1b[2m$a$ d\x1b[0m\r\n\x1b[1;34m$b$ b\x1b[0m\r\n\x1b[9m$c$ s\x1b[0m\r\n\x1b[8m$d$ h\x1b[0m\r\n');
+  const [dim, bold, strike, hidden] = t.g('findMath')().map((f) => f.parts);
+  assert.match(dim[0].fg, /50%/);
+  assert.equal(dim[0].fg, dim[1].runs[0].fg);
+  assert.equal(bold[0].fg, '#00000c', 'bold blue is drawn bright, as xterm does');
+  assert.equal(strike[1].runs[0].k, true);
+  assert.deepEqual([hidden[0].fg, hidden[1].runs[0].fg], ['transparent', 'transparent']);
+});
+
+test('a joined row keeps each part\'s own background', async () => {
+  const t = setup();
+  await t.write('\x1b[41m$a$\x1b[0m ok \x1b[44m$b$\x1b[0m end\r\n');
+  const [f] = t.g('findMath')();
+  assert.equal(f.bg, '#000000');
+  assert.deepEqual(f.parts.filter((p) => p.tex).map((p) => p.bg), ['#000001', '#000004']);
+});
+
+test('display math does not spread its background over other cells', async () => {
+  const [f] = await setup().screen(['', '\x1b[44m $$x$$ \x1b[0m', '']);
+  assert.deepEqual([f.centered, f.x0, f.x1, f.top, f.span], [undefined, 1, 6, 1, 1]);
+});
+
+test('a number gutter with its own background does not stop centering', async () => {
+  const [f] = await setup().screen(['\x1b[48;5;236m  12 \x1b[0m$$a=b$$']);
+  assert.deepEqual([f.centered, f.x0, f.x1], [true, 5, 80]);
 });
 
 // ---- known bugs (notes/plans.md) ----

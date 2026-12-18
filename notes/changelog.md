@@ -2,6 +2,27 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-17: KaTeX rendering bugs
+User request: find and fix all of them. Found by running the real `ui/` in WebKit with a stubbed Tauri bridge (screenshots,
+measured ink, seeded random screens scrolled step by step), then fixed:
+- **Math was too small and off-center.** `inkBox` looked for `.strut`, which KaTeX 0.19 calls `.katex-strut`, so it
+  always fell back to the taller line box (`f(x)` drawn at 0.89). A test now checks the class against KaTeX's output.
+- **Math wasn't on the text's baseline** (centered by its ink: `x^2` hung low, `g` sat high). Redrawn text was also up to
+  1px off the terminal's; it now matches in 72 combinations of font, size, line height and pixel ratio.
+- **`\tag` was drawn on top of the equation**, as were `align` / `equation` numbers (now hidden, see auto-detect.md).
+- **Invalid LaTeX vanished** when text followed it on the row (`a $\foo$ b` showed `a  b`). Now it stays source.
+- **Display math beside text overlapped the row above**; math was cut off by the next overlay's background.
+- **Attributes and colors:** math ignored dim; redrawn text lost strikethrough and bold-as-bright, and *showed hidden
+  text*; one match's background was painted over the rest of the row, or across the window when centered.
+- **Wrapped lines:** the terminal's letter-spacing leaked into the math, and the comma of `$x$,` could wrap alone.
+- **tmux panes:** a box or table reaching the pane's edge was taken for a wrapped line and reflowed into garbage.
+- **Markdown tables** (`| $x$ | 2 |`) lost their column alignment.
+- **Not rendered before:** `$$\begin{aligned}` with content on the delimiter rows, `\label`, `\href` / `\url` (were red source).
+- Stray pixels of the source showed past an overlay's right edge.
+- Verified: `npm test`; 12,000 random formulas without overlaps or ink over text; recorded nvim and tmux output; the DOM
+  renderer; scan time unchanged (0.9 ms, 200x60). Overlays also checked in a system WKWebView. Not verified: the app
+  window itself (off-screen shots are still blank, see dev.md).
+
 ## 2026-12-11: less idle work, smaller app
 - User request: more power efficient and lightweight. Measured on the running app first: the main process sat at
   3-4% CPU with ~20 wakeups/s, from auto-detect's ignore check: `setInterval(checkIgnore, 500)` called Rust's

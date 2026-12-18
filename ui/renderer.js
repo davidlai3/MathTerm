@@ -32,11 +32,13 @@ term.textarea.addEventListener('paste', (e) => e.preventDefault());
 // as the math overlays. If the WebGL context is lost (or never created), xterm falls back to the DOM renderer.
 // Loaded from applyConfig: `"renderer": "dom"` keeps the DOM renderer (a stale-rows bug in nvim is suspected
 // to be WebGL's, not yet reproduced).
+let webgl = null; // the addon while it's drawing (automath.js: text sits differently in the DOM renderer)
 function useWebgl() {
   try {
-    const webgl = new WebglAddon.WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
+    const addon = new WebglAddon.WebglAddon();
+    addon.onContextLoss(() => { addon.dispose(); webgl = null; });
+    term.loadAddon(addon);
+    webgl = addon;
   } catch (e) {
     console.warn('WebGL renderer unavailable, using DOM renderer', e);
   }
@@ -291,26 +293,32 @@ function cellSize() {
 // Inline math is fitted to this many rows of *ink* height (see inkBox). 1.0 keeps it off neighboring rows.
 const INLINE_OVERFLOW = 1.0;
 
-// Vertical ink extent of rendered KaTeX, and how far its center sits from the element's box center.
-// KaTeX's struts span exactly the content's height + depth. The line box (line-height 1.2) is taller than
+// Vertical ink extent of rendered KaTeX and its baseline, in page px. KaTeX's struts span exactly the content's
+// height + depth and hang below the baseline by their vertical-align. The line box (line-height 1.2) is taller than
 // a terminal row even for a plain `x`, so fitting by the box made everything look "slightly tall".
 function inkBox(el) {
-  const box = el.getBoundingClientRect();
-  let top = Infinity, bottom = -Infinity;
+  let top = Infinity, bottom = -Infinity, base = 0;
   for (const st of el.querySelectorAll('.katex-strut')) {
     const r = st.getBoundingClientRect();
     top = Math.min(top, r.top);
     bottom = Math.max(bottom, r.bottom);
+    base = r.bottom + (parseFloat(getComputedStyle(st).verticalAlign) || 0);
   }
-  if (top === Infinity) return { height: box.height, offset: 0 };
-  return { height: bottom - top, offset: (top + bottom - box.top - box.bottom) / 2 };
+  if (top === Infinity) ({ top, bottom, bottom: base } = el.getBoundingClientRect());
+  return { top, bottom, base };
 }
 
-// Scale `inner` (left/top-50% positioned) to fit w x h by its ink, with the ink centered vertically.
-function fitInk(inner, w, h) {
+// Scale `inner` (an absolutely positioned child at top 0) so its ink fits width w and the room top..bottom (px from
+// its parent's top), with its baseline on `base` or as close as the room allows; base null: centered in the room.
+// Returns the fitted width.
+function fitInk(inner, w, top, bottom, base) {
   const r = inner.getBoundingClientRect(), ink = inkBox(inner);
-  const s = Math.min(1, w / r.width, h / ink.height);
-  inner.style.transform = `translateY(-50%) translateY(${-ink.offset * s}px) scale(${s})`;
+  const s = Math.min(1, w / r.width, (bottom - top) / (ink.bottom - ink.top));
+  const at = (v) => (v - r.top) * s; // scaled from its top left corner
+  const y = base === null ? (top + bottom - at(ink.top) - at(ink.bottom)) / 2
+    : Math.max(top - at(ink.top), Math.min(bottom - at(ink.bottom), base - at(ink.base)));
+  inner.style.transform = `translateY(${y}px) scale(${s})`;
+  return r.width * s;
 }
 
 initOsc52(term, (text) => invoke('copy', { text }).catch((e) => flash(`clipboard: ${e}`, 4000)));

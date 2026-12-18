@@ -10,14 +10,21 @@
     html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     #term { height: 100%; padding: 4px; box-sizing: border-box; }
     .auto-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 5; }
-    .auto-math { position: absolute; left: 0; top: 0; font-size: var(--font-size); } /* placed by transform */
-    .auto-math > div { position: absolute; left: 0; top: 50%; white-space: nowrap; transform-origin: left center; }
-    .auto-math.block > div { left: 50%; transform-origin: center; }
-    .auto-math > .auto-text { transform: translateY(-50%); white-space: pre; }
+    .auto-math, .auto-back { position: absolute; left: 0; top: 0; font-size: var(--font-size); } /* placed by transform */
+    .auto-math > div { position: absolute; left: 0; top: 0; white-space: nowrap; transform-origin: left top; }
+    .auto-math > .auto-text { white-space: pre; }
+    .auto-back { border-right: 2px solid transparent; } /* the source's last glyph can bleed past its cell (italics) */
     .auto-math .katex-display { margin: 0; }
-    .auto-math > .auto-flow { top: 0; width: 100%; transform: none; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .auto-inline { display: inline-block; position: relative; vertical-align: top; }
-    .auto-inline > div { position: absolute; left: 0; top: 50%; white-space: nowrap; text-indent: 0; transform-origin: left center; }
+    /* KaTeX pins \tag to the right edge of a full-width block. Our box is only as wide as the math, so the tag would
+       land on top of it: put it after the math instead. Automatic numbers (align, equation) come from a page-wide
+       CSS counter, so they'd change as equations scroll in and out: not shown. */
+    .auto-math .katex-display > .katex > .katex-html > .katex-tag { position: static; display: inline-block; margin-left: 2em; }
+    .auto-math .katex .eqn-num::before { content: none; }
+    .auto-math .katex-tag:has(.eqn-num):not(:has(.mord)) { display: none !important; }
+    .auto-math a { color: inherit; }
+    .auto-math > .auto-flow { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .auto-inline { display: inline-block; position: relative; vertical-align: top; letter-spacing: 0; }
+    .auto-inline > div { position: absolute; left: 0; top: 0; white-space: nowrap; text-indent: 0; transform-origin: left top; }
     #status { position: fixed; left: 6px; bottom: 6px; max-width: 80%; overflow: hidden; text-overflow: ellipsis;
               white-space: nowrap; padding: 3px 8px; border-radius: 4px; background: var(--status-bg); color: var(--fg);
               font: 12px -apple-system, sans-serif; pointer-events: none; z-index: 10; }

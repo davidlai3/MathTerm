@@ -7,17 +7,24 @@
 // and `ANSI_KEYS` from themes.js.
 
 let autoMath = true;
-const autoLayer = document.createElement('div');
-autoLayer.className = 'auto-layer';
-term.element.querySelector('.xterm-screen').appendChild(autoLayer);
-let autoEls = new Map(); // key (everything but position) -> [{ el, top, x0 }] currently shown
+function addLayer() {
+  const layer = document.createElement('div');
+  layer.className = 'auto-layer';
+  term.element.querySelector('.xterm-screen').appendChild(layer);
+  return layer;
+}
+// The overlays' backgrounds, all below all of the math: math may reach a little past its row, and the next
+// overlay's background would cut it off.
+const backLayer = addLayer();
+const autoLayer = addLayer();
+let autoEls = new Map(); // key (everything but position) -> [{ el, back, top, x0 }] currently shown
 const htmlCache = new Map(); // `${display}|${tex}` -> KaTeX HTML, or null if it doesn't parse
 
 // No space just inside $, closing $ not followed by a digit (so "$5 and $10" is text).
 // No `│` inside a match, so math can't span an editor's vertical split.
 const INLINE_RX = /\$\$([^$│]+?)\$\$|(?<![\\$])\$(?=[^\s$])([^$│]+?)(?<=\S)\$(?!\$|\d)|\\\((.+?)\\\)|\\\[(.+?)\\\]/g;
-// A row holding only a block delimiter, optionally after an editor's line number: "  12 $$"
-const BLOCK_OPEN = /^(\s*(?:\d+\s+)?)(\$\$|\\\[)\s*$/;
+// A row starting with a block delimiter, optionally after an editor's line number: "  12 $$"
+const BLOCK_OPEN = /^(\s*(?:\d+\s+)?)(\$\$|\\\[)(.*)$/;
 const MAX_BLOCK_ROWS = 30;
 // An editor's line number at the start of a row: "  12 "
 const NUM_GUTTER = /^\s*\d+ /;
@@ -79,25 +86,42 @@ function palette(i) {
   return `rgb(${g},${g},${g})`;
 }
 function cellColor(cell, wantFg) {
+  if (wantFg && cell.isInvisible()) return 'transparent';
   const fg = wantFg !== !!cell.isInverse(); // inverse video swaps the two
-  if (fg ? cell.isFgDefault() : cell.isBgDefault()) return term.options.theme[fg ? 'foreground' : 'background'];
-  const v = fg ? cell.getFgColor() : cell.getBgColor();
-  return (fg ? cell.isFgRGB() : cell.isBgRGB()) ? `#${v.toString(16).padStart(6, '0')}` : palette(v);
+  let c;
+  if (fg ? cell.isFgDefault() : cell.isBgDefault()) c = term.options.theme[fg ? 'foreground' : 'background'];
+  else {
+    const v = fg ? cell.getFgColor() : cell.getBgColor();
+    const rgb = fg ? cell.isFgRGB() : cell.isBgRGB();
+    // like xterm (drawBoldTextInBrightColors): bold text in colors 0-7 is drawn in 8-15
+    c = rgb ? `#${v.toString(16).padStart(6, '0')}` : palette(wantFg && v < 8 && cell.isBold() ? v + 8 : v);
+  }
+  return wantFg && cell.isDim() ? `color-mix(in srgb, ${c} 50%, transparent)` : c;
 }
+// Whether columns xa..xb of viewport row y have background `bg`.
+// ponytail: looks at both ends only, this runs on every scan; check every cell if a patch in between shows.
+function hasBg(y, xa, xb, bg) {
+  const line = term.buffer.active.getLine(term.buffer.active.viewportY + y);
+  return [xa, xb - 1].every((x) => { const c = line?.getCell(x); return !c || cellColor(c, false) === bg; });
+}
+const matchBg = (f) => (f.c ? cellColor(f.c, false) : term.options.theme.background);
 
 // Redrawn text (joined and reflowed rows): runs of cells with the same colors and attributes.
 const cellStyle = (c) => ({ fg: cellColor(c, true), bg: cellColor(c, false), b: !!c.isBold(), i: !!c.isItalic(),
-  u: !!c.isUnderline(), d: !!c.isDim() });
+  u: !!c.isUnderline(), k: !!c.isStrikethrough() });
 function pushRun(runs, st, s) {
   const prev = runs[runs.length - 1];
-  if (prev && ['fg', 'bg', 'b', 'i', 'u', 'd'].every((k) => prev[k] === st[k])) prev.s += s;
+  if (prev && ['fg', 'bg', 'b', 'i', 'u', 'k'].every((k) => prev[k] === st[k])) prev.s += s;
   else runs.push({ ...st, s });
 }
-function runSpan(r) {
+// `bg`: the overlay's own background, `m`: the row's textMetrics. A span's background only covers the font's
+// height, so one that differs is padded out to the full row.
+function runSpan(r, bg, m) {
   const sp = document.createElement('span');
   sp.textContent = r.s;
-  Object.assign(sp.style, { color: r.fg, background: r.bg, fontWeight: r.b ? 'bold' : '',
-    fontStyle: r.i ? 'italic' : '', textDecoration: r.u ? 'underline' : '', opacity: r.d ? 0.5 : '' });
+  Object.assign(sp.style, { color: r.fg, fontWeight: r.b ? 'bold' : '', fontStyle: r.i ? 'italic' : '',
+    textDecoration: [r.u && 'underline', r.k && 'line-through'].filter(Boolean).join(' ') });
+  if (r.bg !== bg) Object.assign(sp.style, { background: r.bg, padding: `${m.pad + m.shift}px 0 ${m.pad - m.shift}px` });
   return sp;
 }
 
@@ -109,6 +133,31 @@ function textStyle(cw) {
   advanceCtx ??= document.createElement('canvas').getContext('2d');
   advanceCtx.font = font;
   return { font, letterSpacing: `${cw - advanceCtx.measureText('M').width}px` };
+}
+// Where text sits in a row `ch` px tall: `base` is the terminal's baseline (from the row's top), `shift` how far
+// redrawn text has to move down to land on it (CSS and the WebGL renderer round differently), `pad` the space
+// above and below the font's box.
+let rowMetrics = { key: '' };
+function textMetrics(cw, ch) {
+  const st = textStyle(cw);
+  const dims = webgl && term._core?._renderService?.dimensions?.device; // xterm internals, as in renderer.js
+  const key = `${st.font}|${ch}|${dims?.char?.top}|${dims?.char?.height}|${devicePixelRatio}`;
+  if (rowMetrics.key === key) return rowMetrics;
+  const m = advanceCtx.measureText('M');
+  const row = document.createElement('div'), mark = document.createElement('span');
+  row.className = 'auto-math';
+  Object.assign(row.style, { font: st.font, lineHeight: `${ch}px`, visibility: 'hidden' });
+  Object.assign(mark.style, { display: 'inline-block', width: '1px', height: '0' }); // its bottom is on the baseline
+  row.append('M', mark);
+  autoLayer.appendChild(row);
+  const css = mark.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
+  row.remove();
+  // The WebGL renderer draws with textBaseline `ideographic` at the bottom of the character box.
+  // It ends up on the next whole device pixel (measured with Menlo, JetBrains Mono, Courier New and Monaco).
+  const base = dims?.char
+    ? Math.ceil(dims.char.top + dims.char.height + m.ideographicBaseline * devicePixelRatio) / devicePixelRatio : css;
+  rowMetrics = { key, base, shift: base - css, pad: Math.max(0, (ch - m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2) };
+  return rowMetrics;
 }
 // Overlays are placed with transform, not left/top: moving one while scrolling then needs no layout.
 const moveTo = (el, x, y) => { el.style.transform = `translate(${x}px, ${y}px)`; };
@@ -132,7 +181,11 @@ function rowCells(line, xa = 0, xb = term.cols) {
 function katexHtml(tex, display) {
   const key = `${display}|${tex}`;
   if (!htmlCache.has(key)) {
-    const render = (t) => katex.renderToString(t, { displayMode: display, throwOnError: true });
+    // \label prints nothing (KaTeX doesn't know it). Links are only styled: overlays don't take clicks. KaTeX
+    // prints other untrusted commands (\includegraphics) as red source, so those throw instead.
+    const render = (t) => katex.renderToString(t, { displayMode: display, throwOnError: true,
+      macros: { '\\label': '\\@secondoftwo{#1}{}' },
+      trust: ({ command }) => { if (/^\\(href|url)$/.test(command)) return true; throw new Error(command); } });
     try {
       htmlCache.set(key, render(tex));
     } catch {
@@ -226,7 +279,9 @@ function findIn(xa, xb, cursorRow) {
   // and nvim break long lines with plain cursor moves, so a row whose text reaches the pane's last column is
   // taken to continue on the next row. Within one column, because the break can land on a space.
   const full = xa === 0 && xb === term.cols;
-  const fills = (r) => { const n = r.text.trimEnd().length; return n > 0 && r.col[n - 1] + r.wid[n - 1] >= xb - 1; };
+  // A row ending in a box-drawing character is a frame or table drawn up to the edge, not wrapped text.
+  const fills = (r) => { const n = r.text.trimEnd().length;
+    return n > 0 && r.col[n - 1] + r.wid[n - 1] >= xb - 1 && !/[\u2500-\u259f]/.test(r.text[n - 1]); };
   // nvim's `number` column: every buffer line is numbered, so in a mostly numbered pane an unnumbered row
   // after a line, blank under its gutter, is that line's wrap (nvim wraps with cursor moves, which xterm
   // doesn't mark isWrapped). The gutter is cut from the row so the line joins as if unwrapped.
@@ -251,10 +306,12 @@ function findIn(xa, xb, cursorRow) {
   }
   // Soft-wrapped continuation rows join without a space (a wrap can split a command: `\und` / `erbrace`).
   // An nvim continuation row already had its gutter cut (`gut`), so it isn't cut by `start` again.
-  const blockBody = (y, end, start) => rows.slice(y + 1, end)
-    .map((r, i) => (i && wrapped(y + 1 + i) ? '' : ' ') + r.text.slice(gut[y + 1 + i] ? 0 : start)).join('').trim();
-  // Multi-row $$ ... $$ / \[ ... \] blocks as openRow -> { end, start }. `$$` opens and closes alike, so when
-  // a block's opening row has scrolled off (always possible on the alt screen), its closing `$$` at the top
+  // Rows y..end hold the delimiters (2 characters each) at the start and the end.
+  const blockBody = (y, end, start) => rows.slice(y, end + 1)
+    .map((r, i) => (i && wrapped(y + i) ? '' : ' ') + r.text.slice(gut[y + i] ? 0 : start)).join('').trim().slice(2, -2).trim();
+  // Multi-row $$ ... $$ / \[ ... \] blocks as openRow -> { end, start, tex }. The delimiters may share their rows with
+  // the math (`$$\begin{aligned}`), but then it only counts as a block if it parses (tex null: it doesn't).
+  // `$$` opens and closes alike, so when a block's opening row has scrolled off (always possible on the alt screen), its closing `$$` at the top
   // would pair with the next block's opener and shift every pair below by one. So pair both ways (first
   // `$$` as an opener, or as a stray closer) and keep the pairing whose bodies parse as LaTeX.
   function pairBlocks(skipFirst) {
@@ -265,15 +322,23 @@ function findIn(xa, xb, cursorRow) {
       if (FENCE.test(text)) { inFence = !inFence; continue; }
       const open = !inFence && BLOCK_OPEN.exec(text);
       if (!open) continue;
-      const stray = first && skipFirst && open[2] === '$$';
+      const close = open[2] === '$$' ? '$$' : '\\]';
+      if (open[3].includes(close)) continue; // one-line math: INLINE_RX's
+      const bare = !open[3].trim();
+      const stray = first && skipFirst && bare && close === '$$';
       first = false;
       if (stray) { blocks.set(y, null); continue; }
-      const close = open[2] === '$$' ? '$$' : '\\]';
       const start = open[1].length;
+      let oneLine = true; // rows y..k are one soft-wrapped line: also INLINE_RX's
       for (let k = y + 1; k < Math.min(rows.length, y + MAX_BLOCK_ROWS); k++) {
-        if (rows[k].text.slice(start).trim() !== close) continue;
-        blocks.set(y, { end: k, start });
-        score += katexHtml(unstrip(blockBody(y, k, start)), true) ? 1 : -1;
+        oneLine &&= wrapped(k);
+        const text = rows[k].text.slice(gut[k] ? 0 : start).trim();
+        if (!text.endsWith(close)) continue;
+        if (oneLine) break;
+        const tex = unstrip(blockBody(y, k, start)), ok = !!katexHtml(tex, true);
+        if (!ok && !(bare && text === close)) break;
+        blocks.set(y, { end: k, start, tex: ok ? tex : null });
+        score += ok ? 1 : -1;
         y = k;
         break;
       }
@@ -291,14 +356,14 @@ function findIn(xa, xb, cursorRow) {
     if (blocks.has(y)) {
       const blk = blocks.get(y);
       if (!blk) continue; // closing `$$` of a block that started above the viewport
-      const { end, start } = blk;
-      if (cursorRow < y || cursorRow > end) {
+      const { end, start, tex } = blk;
+      if (tex !== null && (cursorRow < y || cursorRow > end)) {
         const x1 = Math.max(...rows.slice(y, end + 1).map((r) => {
           const n = r.text.trimEnd().length;
           return n ? r.col[n - 1] + r.wid[n - 1] : 0;
         }));
         const c = cell(y + 1, start) || cell(y, start);
-        found.push({ y, rows: end - y + 1, x0: col[start], x1, tex: unstrip(blockBody(y, end, start)), display: true, c });
+        found.push({ y, rows: end - y + 1, x0: col[start], x1, tex, display: true, c });
       }
       y = end;
       continue;
@@ -320,6 +385,7 @@ function findIn(xa, xb, cursorRow) {
       const r0 = gRow[i0], r1 = gRow[i1 - 1];
       if (cursorRow >= r0 && cursorRow <= r1) continue; // editing this line: show the source
       if ((gText.slice(0, i0).match(/`/g) || []).length % 2) continue; // inside `inline code`
+      if (!katexHtml(tex, display)) continue; // not valid LaTeX: stays source
       const x0 = gCol[i0], x1 = gCol[i1 - 1] + gWid[i1 - 1];
       const c = b.getLine(b.viewportY + gRow[i0 + (display ? 2 : 1)])?.getCell(gCol[i0 + (display ? 2 : 1)]);
       ms.push({ i0, i1, r0, r1, x0, x1, tex, display, c });
@@ -367,13 +433,14 @@ function findIn(xa, xb, cursorRow) {
     let at = 0;
     for (const m of ms) {
       text(at, m.i0);
-      segs.push({ tex: m.tex, display: m.display, src: gText.slice(m.i0, m.i1),
+      segs.push({ tex: m.tex, display: m.display, bg: matchBg(m),
         fg: m.c ? cellColor(m.c, true) : term.options.theme.foreground });
       at = m.i1;
     }
     text(at, gText.trimEnd().length);
-    const c0 = cell(y, 0);
-    const bg = c0 ? cellColor(c0, false) : term.options.theme.background;
+    // What's left over after the text looks like the end of the line's last row.
+    const cz = b.getLine(b.viewportY + yEnd)?.getCell(xb - 1);
+    const bg = cz ? cellColor(cz, false) : term.options.theme.background;
     const hang = gut[y + 1]; // nvim continuation rows start past the number gutter
     return { reflow: true, y, rows: yEnd - y + 1, x0: xa, x1: xb, segs, bg, hang,
       key: JSON.stringify(['reflow', xb - xa, yEnd - y, bg, hang, segs]) };
@@ -397,8 +464,11 @@ function centerDisplay(found) {
       ok = /^\s*\d*\s*$/.test(left) && !right.trim();
       gutter = Math.max(gutter, left.trimEnd().length);
     }
+    const x0 = f.xa + (gutter ? gutter + 1 : 0);
+    // The overlay paints all of it in the source's background, so it must have that already.
+    for (let y = f.top; ok && y < f.top + f.span; y++) ok = hasBg(y, x0, f.xb, matchBg(f));
     if (!ok) continue;
-    f.x0 = f.xa + (gutter ? gutter + 1 : 0);
+    f.x0 = x0;
     f.x1 = f.xb;
     f.pad = 0;
     f.centered = true;
@@ -419,10 +489,13 @@ function joinRows(found) {
   for (const row of byRow.values()) {
     row.sort((p, q) => p.x0 - q.x0);
     const line = b.getLine(b.viewportY + row[0].y);
-    // Never shift text across a `│` (box-drawn table cells, as Claude Code draws them): each cell is its own group.
+    // Never shift text across a `│` (box-drawn table cells, as Claude Code draws them), or a `|` in a markdown table
+    // row: each cell is its own group.
+    const bar = /^\s*(\d+\s+)?\|.*\|\s*$/.test(line.translateToString(true, row[0].xa, row[0].xb)) ? /[│|]/ : /│/;
     for (const m of row) {
       const g = groups[groups.length - 1], prev = g?.[g.length - 1];
-      if (prev?.y === m.y && prev.xa === m.xa && !line.translateToString(true, prev.x1, m.x0).includes('│')) g.push(m);
+      m.bar = bar;
+      if (prev?.y === m.y && prev.xa === m.xa && !bar.test(line.translateToString(true, prev.x1, m.x0))) g.push(m);
       else groups.push([m]);
     }
   }
@@ -434,7 +507,7 @@ function joinRows(found) {
     let x1 = last.x1;
     for (let x = last.x1; x < last.xb; x++) {
       const ch = line.getCell(x)?.getChars() || ' ';
-      if (ch === '│') break;
+      if (last.bar.test(ch)) break;
       if (ch !== ' ') x1 = x + 1;
     }
     // A lone match at the row's end has no gap to close. Text between matches still needs shifting, even
@@ -450,11 +523,11 @@ function joinRows(found) {
       if (runs.length) parts.push({ runs, cols: z - a });
     };
     ms.forEach((m, k) => {
-      parts.push({ tex: m.tex, display: m.display, cols: m.x1 - m.x0, up: m.y - m.top, span: m.span, overflow: m.overflow,
+      parts.push({ tex: m.tex, display: m.display, cols: m.x1 - m.x0, up: m.y - m.top, span: m.span, overflow: m.overflow, bg: matchBg(m),
         fg: m.c ? cellColor(m.c, true) : term.options.theme.foreground });
       text(m.x1, k + 1 < ms.length ? ms[k + 1].x0 : x1);
     });
-    const bg = ms[0].c ? cellColor(ms[0].c, false) : term.options.theme.background;
+    const bg = cellColor(line.getCell(x1 - 1), false); // shows where the text moved away from: the end of the row
     out.push({ joined: true, y, top: y, x0: ms[0].x0, x1, parts, bg, key: JSON.stringify([x1 - ms[0].x0, bg, parts]) });
   }
   return out;
@@ -474,7 +547,7 @@ function grow(found, cursor) {
     const isTaken = (y) => taken.has(`${f.xa}:${y}`);
     const editing = (y) => cursor && y === cursor.y && cursor.x >= f.xa && cursor.x < f.xb;
     const free = (y, x0, x1) => y >= 0 && y < term.rows && !editing(y) && !isTaken(y) &&
-      (b.getLine(b.viewportY + y)?.translateToString(true, x0, x1) ?? '').trim() === '';
+      (b.getLine(b.viewportY + y)?.translateToString(true, x0, x1) ?? '').trim() === '' && hasBg(y, x0, x1, matchBg(f));
     if (f.reflow) { f.top = f.y; f.span = f.rows; continue; } // keeps exactly its rows
     const last = f.y + f.rows - 1;
     const x0 = f.rows === 1 && !f.wrapped ? left.get(`${f.xa}:${f.y}`) : f.x0;
@@ -494,6 +567,14 @@ function grow(found, cursor) {
   }
 }
 
+// The vertical room [top, bottom] a match's ink may use, in px from the top of its source row. Grown sides keep
+// GROW_MARGIN clear; an ungrown row may overflow a little. `up`: rows grown above, `rows`: source rows.
+function inkRoom({ up, span, overflow, rows = 1 }, ch) {
+  if (span === 1) return [ch * (1 - overflow) / 2, ch * (1 + overflow) / 2];
+  const down = span - rows - up;
+  return [(up ? GROW_MARGIN - up : 0) * ch, (rows + (down ? down - GROW_MARGIN : 0)) * ch];
+}
+
 // A joined row (see joinRows): math and text laid out left to right, each part right after the previous.
 function makeJoined(item, cw, ch) {
   const el = document.createElement('div');
@@ -501,6 +582,7 @@ function makeJoined(item, cw, ch) {
   moveTo(el, item.x0 * cw, item.top * ch);
   Object.assign(el.style, { width: `${(item.x1 - item.x0) * cw}px`, height: `${ch}px`, background: item.bg });
   autoLayer.appendChild(el);
+  const tm = textMetrics(cw, ch);
   let x = 0;
   for (const p of item.parts) {
     const inner = document.createElement('div');
@@ -508,17 +590,20 @@ function makeJoined(item, cw, ch) {
     el.appendChild(inner);
     if (p.runs) {
       inner.className = 'auto-text';
-      Object.assign(inner.style, textStyle(cw), { lineHeight: `${ch}px` });
-      for (const r of p.runs) inner.appendChild(runSpan(r));
+      Object.assign(inner.style, textStyle(cw), { top: `${tm.shift}px`, lineHeight: `${ch}px` });
+      for (const r of p.runs) inner.appendChild(runSpan(r, item.bg, tm));
       x += p.cols * cw;
     } else {
-      const html = katexHtml(p.tex, p.display);
-      inner.innerHTML = html;
+      inner.innerHTML = katexHtml(p.tex, p.display);
       inner.style.color = p.fg;
-      // grown math stays centered on this row, so it may extend past the 1-row box
-      const maxH = p.span === 1 ? ch * p.overflow : (p.span - 2 * GROW_MARGIN) * ch;
-      fitInk(inner, p.cols * cw, maxH);
-      x += Math.min(p.cols * cw, inner.getBoundingClientRect().width);
+      const [top, bottom] = inkRoom(p, ch); // grown math may extend past the 1-row box
+      const w = fitInk(inner, p.cols * cw, top, bottom, tm.base);
+      if (p.bg !== item.bg) {
+        const back = document.createElement('div');
+        Object.assign(back.style, { left: `${x}px`, top: 0, width: `${w}px`, height: '100%', background: p.bg });
+        inner.before(back);
+      }
+      x += w;
     }
   }
   return el;
@@ -535,30 +620,43 @@ function makeReflow(item, cw, ch) {
   const w = (item.x1 - item.x0) * cw, h = item.rows * ch;
   moveTo(el, item.x0 * cw, item.top * ch);
   Object.assign(el.style, { width: `${w}px`, height: `${h}px`, background: item.bg });
+  const tm = textMetrics(cw, ch);
   const flow = document.createElement('div');
   flow.className = 'auto-flow';
-  Object.assign(flow.style, textStyle(cw), { lineHeight: `${ch}px` });
+  Object.assign(flow.style, textStyle(cw), { top: `${tm.shift}px`, lineHeight: `${ch}px` });
   if (item.hang) Object.assign(flow.style, { boxSizing: 'border-box', paddingLeft: `${item.hang * cw}px`, textIndent: `${-item.hang * cw}px` });
   const boxes = [];
+  // A line may break on either side of an inline-block, which would put the comma of `$x$,` on the next line. So
+  // math and the text touching it (up to a space) go in one nowrap span. WebKit ignores word joiners (U+2060) here.
+  let word = null;
+  const addToWord = (node) => {
+    word ??= flow.appendChild(document.createElement('span'));
+    word.appendChild(node);
+  };
   for (const sg of item.segs) {
-    if (sg.runs) { for (const r of sg.runs) flow.appendChild(runSpan(r)); continue; }
-    const html = katexHtml(sg.tex, sg.display);
-    if (!html) { flow.appendChild(runSpan({ s: sg.src, fg: sg.fg })); continue; }
+    for (const r of sg.runs ?? []) {
+      for (const s of r.s.match(/^\S+|\s[^]*\s|\s|\S+$/g)) { // first word, middle, last word
+        const span = runSpan({ ...r, s }, item.bg, tm);
+        if (/^\s/.test(s)) { word = null; flow.appendChild(span); } else addToWord(span);
+      }
+    }
+    if (sg.runs) continue;
     const box = document.createElement('span');
     box.className = 'auto-inline';
-    box.style.height = `${ch}px`;
+    Object.assign(box.style, { height: `${ch}px`, background: sg.bg === item.bg ? '' : sg.bg });
     const inner = document.createElement('div');
-    inner.innerHTML = html;
+    inner.innerHTML = katexHtml(sg.tex, sg.display);
     inner.style.color = sg.fg;
     box.appendChild(inner);
-    flow.appendChild(box);
+    addToWord(box);
+    word.style.whiteSpace = 'nowrap';
     boxes.push(inner);
   }
   el.appendChild(flow);
   autoLayer.appendChild(el);
   for (const inner of boxes) {
-    fitInk(inner, w, ch * INLINE_OVERFLOW);
-    inner.parentNode.style.width = `${inner.getBoundingClientRect().width}px`;
+    const [top, bottom] = inkRoom({ span: 1, overflow: INLINE_OVERFLOW }, ch);
+    inner.parentNode.style.width = `${fitInk(inner, w, top - tm.shift, bottom - tm.shift, tm.base - tm.shift)}px`;
   }
   if (flow.getBoundingClientRect().height > h + 0.5) { el.remove(); return null; }
   return el;
@@ -567,33 +665,27 @@ function makeReflow(item, cw, ch) {
 function makeOverlay(item, cw, ch) {
   if (item.joined) return makeJoined(item, cw, ch);
   if (item.reflow) return makeReflow(item, cw, ch);
-  const html = katexHtml(item.tex, item.display);
-  if (!html) return null;
   const el = document.createElement('div');
-  const block = item.display && item.rows > 1 && !item.wrapped; // multi-row $$ block: centered both ways
-  el.className = `auto-math${block ? ' block' : ''}`;
+  el.className = 'auto-math';
   moveTo(el, item.x0 * cw, item.top * ch);
+  const W = (item.x1 - item.x0) * cw;
   Object.assign(el.style, {
-    width: `${(item.x1 - item.x0) * cw}px`, height: `${item.span * ch}px`,
-    color: item.c ? cellColor(item.c, true) : term.options.theme.foreground,
-    background: item.c ? cellColor(item.c, false) : term.options.theme.background,
+    width: `${W}px`, height: `${item.span * ch}px`,
+    color: item.c ? cellColor(item.c, true) : term.options.theme.foreground, background: matchBg(item),
   });
   const inner = document.createElement('div');
-  inner.innerHTML = html;
+  inner.innerHTML = katexHtml(item.tex, item.display);
   const pad = (item.pad || 0) * cw; // wrapped lines: keep the source's indent
   if (pad) inner.style.left = `${pad}px`;
   el.appendChild(inner);
   autoLayer.appendChild(el);
-  const grew = item.span > item.rows;
-  const maxH = item.span === 1 ? ch * item.overflow : (item.span - (grew ? 2 * GROW_MARGIN : 0)) * ch;
-  if (block) {
-    const r = inner.getBoundingClientRect();
-    const s = Math.min(1, (item.x1 - item.x0) * cw / r.width, maxH / r.height);
-    inner.style.transform = `translate(-50%, -50%) scale(${s})`;
-  } else {
-    fitInk(inner, (item.x1 - item.x0) * cw - pad, maxH); // from renderer.js: fit and center by ink height
-    if (item.centered) inner.style.left = `${((item.x1 - item.x0) * cw - inner.getBoundingClientRect().width) / 2}px`;
-  }
+  const up = item.y - item.top;
+  const [top, bottom] = inkRoom({ ...item, up }, ch).map((v) => v + up * ch); // from the overlay's top
+  // On a row with text the math lines up with that text's baseline; on rows of its own it's centered in them.
+  const onRow = item.rows === 1 && !item.centered;
+  const w = fitInk(inner, W - pad, top, bottom, onRow ? up * ch + textMetrics(cw, ch).base : null);
+  const block = item.display && item.rows > 1 && !item.wrapped;
+  if (item.centered || block) inner.style.left = `${(W - w) / 2}px`;
   return el;
 }
 
@@ -639,24 +731,30 @@ function scan() {
     const [cw, ch] = cellSize();
     for (const it of findMath()) {
       // Position is left out so that scrolling moves existing overlays instead of rebuilding them.
-      const key = it.key ? `${it.key}|${cw}|${ch}` : [it.span, it.overflow, it.y - it.top, it.rows, it.x1 - it.x0, it.pad, it.display, it.tex,
+      const key = it.key ? `${it.key}|${cw}|${ch}` : [it.span, it.overflow, it.y - it.top, it.rows, it.x1 - it.x0, it.pad, it.centered, it.display, it.tex,
         it.c && cellColor(it.c, true), it.c && cellColor(it.c, false), cw, ch].join('|');
       const pool = old.get(key) || [];
       let i = pool.findIndex((o) => o.top === it.top && o.x0 === it.x0);
       if (i < 0) i = pool.length - 1;
       let o = i >= 0 ? pool.splice(i, 1)[0] : null;
       if (o) {
-        if (o.top !== it.top || o.x0 !== it.x0) moveTo(o.el, it.x0 * cw, it.top * ch);
+        if (o.top !== it.top || o.x0 !== it.x0) for (const e of [o.el, o.back]) moveTo(e, it.x0 * cw, it.top * ch);
       } else {
         const el = makeOverlay(it, cw, ch);
         if (!el) continue;
-        o = { el };
+        // makeOverlay sets the background on the overlay itself: move it to the layer below
+        const back = document.createElement('div');
+        back.className = 'auto-back';
+        back.style.cssText = el.style.cssText;
+        el.style.background = '';
+        backLayer.appendChild(back);
+        o = { el, back };
       }
       o.top = it.top; o.x0 = it.x0;
       autoEls.set(key, [...(autoEls.get(key) || []), o]);
     }
   }
-  for (const pool of old.values()) for (const o of pool) o.el.remove();
+  for (const pool of old.values()) for (const o of pool) { o.el.remove(); o.back.remove(); }
 }
 // For changes that may come without a render. Most come with one (cursor moves, scrolling), and its scan
 // (onRender, below) clears scanQueued; waiting a frame lets it, so such a frame scans once, not twice.
@@ -670,7 +768,7 @@ term.onRender(scan); // same frame as xterm's paint, so overlays never lag the t
 // Overlays are measured when built and then reused, so ones built before KaTeX's fonts arrived (fallback
 // glyphs) would keep the wrong width. Rebuild everything once they're in.
 katexFonts.then(() => {
-  for (const pool of autoEls.values()) for (const o of pool) o.el.remove();
+  for (const pool of autoEls.values()) for (const o of pool) { o.el.remove(); o.back.remove(); }
   autoEls.clear();
   queueScan();
 });
