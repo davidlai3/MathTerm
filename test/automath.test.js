@@ -465,3 +465,11 @@ test('a $$ block line wrapped by nvim (linebreak) keeps the start of its continu
     .find((x) => x.display);
   assert.equal(f.tex.replace(/\s+/g, ' '), '\\alpha + \\beta \\;-\\; \\underbrace{x}_{y}');
 });
+
+test('Claude Code text broken at a tmux pane edge keeps its own breaks and indent', async () => {
+  // right pane is 30 wide; the paragraph's first row reaches its edge, the next is indented like Claude Code's
+  const right = ['  mod $k$, of the digits so far', '  positions 0 to n.'];
+  const rows = 6, lines = Array.from({ length: rows - 1 }, (_, y) => ''.padEnd(19) + '│' + (right[y] ?? ''));
+  const f = await setup({ rows, cols: 50 }).screen(lines, { cursor: false });
+  assert.deepEqual([texs(f), f.some((x) => x.reflow)], [['k'], false]);
+});

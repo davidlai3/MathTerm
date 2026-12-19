@@ -2,6 +2,13 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-18: Claude Code in a tmux pane keeps its line breaks
+- User report: in Claude Code in a tmux split (84 columns), paragraphs with math lost their 2-space indent and were
+  re-wrapped to the full pane width. Claude Code breaks its text right up to the pane's edge, so the "row reaching
+  the pane's edge continues" rule (`fills` in `findIn`) took its own breaks for tmux wraps and reflowed the line.
+  A continuation row starting with two spaces is now the program's own break, not a wrap.
+- Verified: new test in `test/automath.test.js` (failed before the fix); `npm test` passes. Not yet tried in the app.
+
 ## 2026-12-18: fill and save PDF forms
 - User request: fill in fillable PDFs (a credit application: text fields, a multi-line address, a dropdown) in the
   `mathterm-pdf` pane. pdf.js's form layer draws the fields; only they take clicks (`.pdf-view` stays

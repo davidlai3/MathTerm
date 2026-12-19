@@ -19,7 +19,7 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
   per page, so they'd change while scrolling. `\label` is ignored.
 - **Panes:** vertical `│` borders (tmux, editor splits), and on the alternate screen rows of `─` (tmux), split the screen
   into regions that are scanned separately, nested splits included (`paneRegions`, `findIn`). Inside a pane, a row
-  reaching the pane's edge continues on the next row.
+  reaching the pane's edge continues on the next row, unless that row starts indented (Claude Code's own break).
 - **Past the window's edges:** with one pane, up to `MAX_BLOCK_ROWS` rows of scrollback above and below are read too,
   so a block reaching over an edge is drawn whole and clipped. Where nothing can be read above (alternate screen), a
   closing `$$` / `\]` whose rows up to the top look like math (`looksLikeMath`: an operator or command, no words) is

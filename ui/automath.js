@@ -349,7 +349,10 @@ function findIn(xa, xb, lo, hi, ya, cursorRow) {
       cutGutter(y, g);
     }
   }
-  const wrapped = (y) => gut[y] > 0 || (full ? !!b.getLine(lo + y)?.isWrapped : y > 0 && fills(rows[y - 1]));
+  // A row starting with an indent is the program's own break (Claude Code wraps its text up to the pane's edge and
+  // indents what follows); tmux's continuation picks up mid-text, where two spaces in a row are rare.
+  const wrapped = (y) => gut[y] > 0 || (full ? !!b.getLine(lo + y)?.isWrapped
+    : y > 0 && fills(rows[y - 1]) && !rows[y].text.startsWith('  '));
   const found = [];
   const cell = (y, i) => b.getLine(lo + y)?.getCell(rows[y].col[i]);
 
