@@ -74,7 +74,7 @@ The mode exists (see [auto-detect.md](auto-detect.md)). Still to do:
 1. Line wrap: done for soft wraps and for real newlines inside inline math (see [auto-detect.md](auto-detect.md)).
 2. **Selection / copy.** Copying a math region yields spaces. Could put the LaTeX source on the clipboard.
 3. Later: tabs/splits.
-4. Linux support: see [cross-platform.md](cross-platform.md).
+4. Linux support: implemented, not yet run on real hardware; open items in [cross-platform.md](cross-platform.md).
 
 ## Ideas (undecided)
 

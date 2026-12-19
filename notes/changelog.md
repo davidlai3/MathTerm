@@ -2,6 +2,18 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-18: Linux support
+- User request: port to Linux, following [cross-platform.md](cross-platform.md) phases 0–2. macOS deps and AppKit code
+  (shot hooks, Fn-F, press-and-hold) are gated to macOS; `open_url` uses `xdg-open`; `copy` and a new `paste` go
+  through `tauri-plugin-clipboard-manager` on every OS (`pbcopy` is gone); shell fallback `/bin/sh`.
+- Keys: on Linux the Cmd bindings are Ctrl-Shift (Ctrl alone belongs to the shell), plus Ctrl-Shift-C/V since there's
+  no Edit menu to supply copy/paste; zoom Ctrl +/-/0, Ctrl-click for links, F11 full screen. Default font stack
+  `Menlo, 'DejaVu Sans Mono', monospace`.
+- New `ci.yml`: `cargo check`/`test` + `npm test` on `ubuntu-22.04` for every push and PR, so macOS-only code can't
+  creep back in. `release.yml` now builds macOS and Linux (AppImage + .deb, on 22.04 for the oldest glibc) in
+  separate jobs; a last job publishes all files on a tag. README: Linux install, WSLg pointer for Windows.
+- Verified: macOS build and tests; Linux only via CI (not yet run).
+
 ## 2026-12-18: Claude Code in a tmux pane keeps its line breaks
 - User report: in Claude Code in a tmux split (84 columns), paragraphs with math lost their 2-space indent and were
   re-wrapped to the full pane width. Claude Code breaks its text right up to the pane's edge, so the "row reaching

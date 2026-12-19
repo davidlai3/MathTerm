@@ -1,5 +1,5 @@
 // OSC 52 clipboard writes: ESC ] 52 ; <selection> ; <base64> (BEL | ST), from nvim, tmux (set-clipboard on), ssh.
-// Every selection (c, p, s, empty, ...) goes to the macOS clipboard: there's no primary selection to tell apart.
+// Every selection (c, p, s, empty, ...) goes to the clipboard: primary selection isn't told apart.
 // Reads (`?`) are ignored, so remote programs can't see the clipboard. Invalid base64 / UTF-8 is ignored.
 // xterm's OSC parser takes BEL and ST and payloads up to 10 MB (longer ones are dropped whole).
 const utf8 = new TextDecoder('utf-8', { fatal: true });

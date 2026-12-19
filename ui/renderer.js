@@ -4,16 +4,22 @@ const pty = {
   resize: (cols, rows) => invoke('resize', { cols, rows }),
 };
 
-// Links (OSC 8 hyperlinks here, plain URLs in links.js): show the target on hover, open with Cmd-click (plain
-// clicks still select text)
+// App shortcuts are Cmd on macOS; elsewhere Ctrl-Shift, since plain Ctrl-letters belong to the shell. With Shift
+// held e.key is uppercase there, so `modKey` compares it lowercased.
+const isMac = navigator.platform.startsWith('Mac');
+const mod = (e) => (isMac ? e.metaKey : e.ctrlKey && e.shiftKey);
+const modKey = (e, k) => mod(e) && (isMac ? e.key : e.key.toLowerCase()) === k;
+
+// Links (OSC 8 hyperlinks here, plain URLs in links.js): show the target on hover, open with Cmd-click
+// (Ctrl-click off macOS; plain clicks still select text)
 const links = {
-  activate: (e, uri) => { if (e.metaKey) invoke('open_url', { url: uri }); },
-  hover: (_, uri) => { statusBar.textContent = `${uri}  ·  ⌘-click to open`; statusBar.hidden = false; },
+  activate: (e, uri) => { if (isMac ? e.metaKey : e.ctrlKey) invoke('open_url', { url: uri }); },
+  hover: (_, uri) => { statusBar.textContent = `${uri}  ·  ${isMac ? '⌘' : 'Ctrl'}-click to open`; statusBar.hidden = false; },
   leave: () => { statusBar.hidden = true; },
 };
 const term = new Terminal({
   allowProposedApi: true,
-  fontFamily: 'Menlo, monospace',
+  fontFamily: "Menlo, 'DejaVu Sans Mono', monospace",
   fontSize: 14,
   lineHeight: 1.2, // breathing room for text, and taller rows for math to grow into
   theme: THEMES.default,
@@ -97,7 +103,7 @@ invoke('dev').then((dev) => {
   }, 500));
 }, () => {});
 
-// Cmd-F: find in scrollback. Enter / Shift-Enter step through matches, Esc closes.
+// Cmd-F (Ctrl-Shift-F off macOS): find in scrollback. Enter / Shift-Enter step through matches, Esc closes.
 const search = new SearchAddon.SearchAddon();
 term.loadAddon(search);
 const findBox = document.getElementById('find');
@@ -159,7 +165,7 @@ function applyTheme(theme) {
   if (typeof queueScan === 'function') queueScan(); // auto-detect overlays copy cell colors (automath.js)
 }
 
-// Zoom (Cmd +/-/0). Auto-detect overlays rebuild on their own: cell size is part of their key.
+// Zoom (Cmd +/-/0; plain Ctrl off macOS, as in browsers). Auto-detect overlays rebuild on their own: cell size is part of their key.
 let baseFontSize = 14;
 function setFontSize(px) {
   term.options.fontSize = Math.max(6, Math.min(48, px));
@@ -191,16 +197,30 @@ function applyConfig(text) {
 }
 
 // One key handler for the whole app (xterm allows only one). Return true from a binding to consume the key.
+const zoomMod = (e) => (isMac ? e.metaKey : e.ctrlKey);
 const keyBindings = [
-  (e) => e.metaKey && (e.key === '=' || e.key === '+') && (setFontSize(term.options.fontSize + 1), true),
-  (e) => e.metaKey && e.key === '-' && (setFontSize(term.options.fontSize - 1), true),
-  (e) => e.metaKey && !e.shiftKey && e.key === 'n' && (invoke('new_window'), true),
-  (e) => e.metaKey && !e.shiftKey && !e.ctrlKey && e.key === 'f' && (openFind(), true), // Ctrl-Cmd-F: full screen
-  (e) => e.metaKey && e.key === '0' && (setFontSize(baseFontSize), true),
-  (e) => devMode && e.metaKey && e.shiftKey && e.key.toLowerCase() === 'd' && (saveCapture(), true),
+  (e) => zoomMod(e) && (e.key === '=' || e.key === '+') && (setFontSize(term.options.fontSize + 1), true),
+  (e) => zoomMod(e) && e.key === '-' && (setFontSize(term.options.fontSize - 1), true),
+  (e) => modKey(e, 'n') && !(isMac && e.shiftKey) && (invoke('new_window'), true),
+  (e) => modKey(e, 'f') && !(isMac && (e.shiftKey || e.ctrlKey)) && (openFind(), true), // Ctrl-Cmd-F: full screen
+  (e) => zoomMod(e) && e.key === '0' && (setFontSize(baseFontSize), true),
+  (e) => devMode && mod(e) && e.shiftKey && e.key.toLowerCase() === 'd' && (saveCapture(), true),
 ];
+// On macOS copy/paste come from Tauri's default Edit menu and full screen from Rust (Fn-F, Ctrl-Cmd-F); elsewhere
+// there's no menu. preventDefault: WebKitGTK would also paste natively, and xterm's paste listener would send it twice.
+if (!isMac) keyBindings.push(
+  (e) => modKey(e, 'c') && (e.preventDefault(), term.hasSelection() && invoke('copy', { text: term.getSelection() }), true),
+  (e) => modKey(e, 'v') && (e.preventDefault(), invoke('paste').then((t) => term.paste(t), () => {}), true), // rejects when there's no text
+  (e) => {
+    if (e.key !== 'F11') return false;
+    e.preventDefault();
+    const w = window.__TAURI__.webviewWindow.getCurrentWebviewWindow();
+    w.isFullscreen().then((f) => w.setFullscreen(!f));
+    return true;
+  },
+);
 
-// Debug capture (Cmd-Shift-D, dev builds only: `npm start`): every chunk of pty output since the window opened, with the size it arrived at,
+// Debug capture (Cmd-Shift-D / Ctrl-Shift-D, dev builds only: `npm start`): every chunk of pty output since the window opened, with the size it arrived at,
 // plus what the screen holds now, saved as JSON lines to ~/mathterm-debug-<time>.jsonl. Replaying it into
 // @xterm/headless shows whether a wrong screen comes from the bytes (emulation) or from drawing.
 // ponytail: recording stops at CAPTURE_MAX; open a new window to capture a long session's later part.

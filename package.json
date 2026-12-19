@@ -5,7 +5,7 @@
   "license": "MIT",
   "scripts": {
     "start": "tauri dev",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "app": "tauri build && rm -rf /Applications/mathterm.app && mv src-tauri/target/release/bundle/macos/mathterm.app /Applications/",
     "vendor": "rm -rf ui/vendor && mkdir -p ui/vendor/fonts ui/vendor/pdfjs && cp node_modules/@xterm/xterm/lib/xterm.js node_modules/@xterm/xterm/css/xterm.css node_modules/@xterm/addon-fit/lib/addon-fit.js node_modules/@xterm/addon-search/lib/addon-search.js node_modules/@xterm/addon-webgl/lib/addon-webgl.js node_modules/katex/dist/katex.min.js node_modules/katex/dist/katex.min.css ui/vendor/ && cp node_modules/katex/dist/fonts/*.woff2 ui/vendor/fonts/ && cp node_modules/pdfjs-dist/build/pdf.min.mjs node_modules/pdfjs-dist/build/pdf.worker.min.mjs node_modules/pdfjs-dist/web/pdf_viewer.mjs node_modules/pdfjs-dist/web/pdf_viewer.css ui/vendor/pdfjs/",
     "postinstall": "npm run vendor",
