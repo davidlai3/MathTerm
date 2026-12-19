@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 struct Pty {
     /// To the pty's writer thread. A write blocks once the pty's input queue (~1 KB on macOS) is full, until
@@ -121,7 +122,8 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
     }
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
 
-    let mut cmd = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()));
+    let fallback = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" };
+    let mut cmd = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| fallback.into()));
     cmd.arg("-l");
     if let Ok(home) = std::env::var("HOME") {
         cmd.cwd(home);
@@ -350,31 +352,30 @@ fn config() -> String {
     path.ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()
 }
 
-/// Open an OSC 8 link in the default handler. Links come from arbitrary program output (`cat`-ing a file
-/// is enough), so only web and mail URLs are allowed. The prefix check also rules out `open` option injection.
+/// Open an OSC 8 link in the default handler (`open`, `xdg-open` on Linux). Links come from arbitrary program
+/// output (`cat`-ing a file is enough), so only web and mail URLs are allowed. The prefix check also rules out
+/// option injection, and the URL is an argument, not shell text.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !["https://", "http://", "mailto:"].iter().any(|p| url.starts_with(p)) {
         return Err(format!("refusing to open {url}"));
     }
-    std::thread::spawn(move || std::process::Command::new("open").arg(url).status());
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::thread::spawn(move || std::process::Command::new(opener).arg(url).status());
     Ok(())
 }
 
-/// OSC 52 clipboard write (ui/clipboard.js) via pbcopy. LANG is set because a GUI app has none, and pbcopy
-/// then mangles non-ASCII. Off the main thread, like open_url.
-#[tauri::command]
-fn copy(text: String) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("pbcopy").env("LANG", "en_US.UTF-8").stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let mut stdin = child.stdin.take().unwrap();
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(text.as_bytes());
-        drop(stdin);
-        let _ = child.wait();
-    });
-    Ok(())
+/// Clipboard write: OSC 52 (ui/clipboard.js) and Ctrl-Shift-C on Linux. Async: off the main thread, since
+/// a clipboard call can wait on another process (X11/Wayland selection owners).
+#[tauri::command(async)]
+fn copy(app: AppHandle, text: String) -> Result<(), String> {
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+/// Clipboard text, for Ctrl-Shift-V on Linux (macOS pastes through the Edit menu).
+#[tauri::command(async)]
+fn paste(app: AppHandle) -> Result<String, String> {
+    app.clipboard().read_text().map_err(|e| e.to_string())
 }
 
 /// PDF pane (ui/pdf.js): `bin/mathterm-pdf` registers its file as `<dir>/<id>` holding the absolute path.
@@ -465,7 +466,8 @@ fn save_debug(text: String) -> Result<String, String> {
 /// dev hook: screenshot just this window to $MATHTERM_SHOT after a few seconds, then quit.
 /// The window is parked off-screen and the app never activates, so it doesn't interrupt whoever is using
 /// the machine. That works because background throttling is disabled (tauri.conf.json): WebKit keeps
-/// painting the window even though nothing on screen shows it.
+/// painting the window even though nothing on screen shows it. macOS only (screencapture, AppKit).
+#[cfg(target_os = "macos")]
 fn shot_after_delay(app: &mut tauri::App, path: String) {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory); // no Dock icon, no focus steal
     let app = app.handle().clone();
@@ -510,10 +512,12 @@ fn main() {
     #[cfg(target_os = "macos")]
     no_press_and_hold();
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             fn_f_fullscreen();
             open_window(app.handle(), "main", None, false)?;
+            #[cfg(target_os = "macos")]
             if let Ok(path) = std::env::var("MATHTERM_SHOT") {
                 shot_after_delay(app, path);
             }
@@ -535,7 +539,7 @@ fn main() {
                 window.state::<Foreground>().0.lock().unwrap().remove(window.label());
             }
         })
-        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, pdf_read, pdf_mtime, pdf_write])
+        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, paste, pdf_read, pdf_mtime, pdf_write])
         .run(tauri::generate_context!())
         .expect("error while running mathterm");
 }

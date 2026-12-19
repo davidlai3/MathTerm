@@ -2,10 +2,10 @@
 
 | File | Role |
 |---|---|
-| `src-tauri/src/main.rs` | Tauri backend. `start` spawns the login shell in a pty (`portable-pty`) and streams its output to the window as `pty` events, one at a time with flow control (`Out`: the frontend's `onPty` acks each, reads meanwhile are merged, and past 128 KB the reader stops reading; UTF-8 split across reads is carried over). `write` / `resize` commands go the other way (`write` queues to a per-pty writer thread, so a full pty input queue never blocks the main thread). `open_window` creates every window (launch and Cmd-N) from `tauri.conf.json`'s window settings, with WebKit's 60fps cap off so drawing follows a 120Hz display. Sets `MATHTERM=1` and puts the bundled `bin/` (resources: `mathterm-pdf`) first on `PATH`. |
+| `src-tauri/src/main.rs` | Tauri backend. `start` spawns the login shell in a pty (`portable-pty`) and streams its output to the window as `pty` events, one at a time with flow control (`Out`: the frontend's `onPty` acks each, reads meanwhile are merged, and past 128 KB the reader stops reading; UTF-8 split across reads is carried over). `write` / `resize` commands go the other way (`write` queues to a per-pty writer thread, so a full pty input queue never blocks the main thread). `open_window` creates every window (launch and Cmd-N) from `tauri.conf.json`'s window settings, with WebKit's 60fps cap off so drawing follows a 120Hz display. Sets `MATHTERM=1` and puts the bundled `bin/` (resources: `mathterm-pdf`) first on `PATH`. Shell: `$SHELL -l`, fallback `/bin/zsh` (macOS) / `/bin/sh` (Linux). `copy` / `paste` use `tauri-plugin-clipboard-manager`. AppKit code (shot hook, Fn-F, press-and-hold) is `cfg(target_os = "macos")`. |
 | `src-tauri/tauri.conf.json` | Window, CSP, and `frontendDist = ui/`. |
-| `ui/renderer.js` | xterm.js terminal (WebGL renderer, DOM fallback on context loss): config, themes, zoom, find, keybindings, OSC 8 links (Cmd-click opens via `open_url`, which only accepts `https://`, `http://` and `mailto:`), and the KaTeX measuring helpers auto-detect uses (`inkBox`, `fitInk`). Talks to Rust via `window.__TAURI__` (`withGlobalTauri`). |
-| `ui/clipboard.js` | OSC 52 clipboard writes (nvim, tmux `set-clipboard on`, ssh) to the Rust `copy` command (`pbcopy`). Reads (`?`) are ignored. |
+| `ui/renderer.js` | xterm.js terminal (WebGL renderer, DOM fallback on context loss): config, themes, zoom, find, keybindings, OSC 8 links (Cmd-click opens via `open_url` (`open` / `xdg-open`), which only accepts `https://`, `http://` and `mailto:`), and the KaTeX measuring helpers auto-detect uses (`inkBox`, `fitInk`). Talks to Rust via `window.__TAURI__` (`withGlobalTauri`). |
+| `ui/clipboard.js` | OSC 52 clipboard writes (nvim, tmux `set-clipboard on`, ssh) to the Rust `copy` command (clipboard plugin; OSC 52 `p` also goes to the clipboard, not the primary selection). Reads (`?`) are ignored. |
 | `ui/themes.js` | Built-in color schemes (`default`, `catppuccin-mocha`) in xterm ITheme form. |
 | `ui/automath.js` | Auto-detect mode: scans the viewport for LaTeX in any program's output and overlays typeset math on the source cells. Toggle with Cmd-Shift-M. |
 | `ui/links.js` | Plain-URL links: a link provider that joins a URL across row breaks, xterm's soft wraps and, per pane (`paneRanges`), rows reaching the pane's edge (tmux and editors wrap with cursor moves). Uses auto-detect's `rowCells`, so loads after `automath.js`. |
@@ -23,7 +23,7 @@ listener, so the first prompt isn't lost.
 
 - `~/.config/mathterm/config.json` (or `$MATHTERM_CONFIG`), read by the Rust `config` command at startup and
   parsed in the frontend, so a broken file shows an error in the status bar instead of failing:
-  `{ "theme": "catppuccin-mocha" | { ...ITheme }, "fontSize": 14, "fontFamily": "Menlo, monospace",
+  `{ "theme": "catppuccin-mocha" | { ...ITheme }, "fontSize": 14, "fontFamily": "Menlo, 'DejaVu Sans Mono', monospace",
   "lineHeight": 1.2, "columns": 80, "rows": 25, "autoDetectIgnore": ["*.tex", "*.sty", "*.cls"], "renderer": "webgl" | "dom", "scrollSensitivity": 1 }`.
   A custom theme object is merged over `default`, so a partial one works.
 - New windows (launch, Cmd-N) open at `columns` x `rows` cells (default 80x25, like iTerm), sized by
@@ -39,3 +39,6 @@ listener, so the first prompt isn't lost.
   of trackpad travel (times `scrollSensitivity`), like iTerm2, instead of xterm's one per event damped to 30%.
 - Keybindings: xterm allows one custom key handler, so `renderer.js` owns it and features push onto
   `keyBindings` (auto-detect's Cmd-Shift-M does). Cmd-N calls the Rust `new_window` command.
+  On Linux every Cmd binding is Ctrl-Shift (Ctrl alone belongs to the shell), plus Ctrl-Shift-C/V for copy/paste
+  (macOS gets those from Tauri's default Edit menu); zoom is Ctrl +/-/0, links open on Ctrl-click, F11 is full
+  screen. Table in [cross-platform.md](cross-platform.md).

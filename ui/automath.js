@@ -2,8 +2,8 @@
 // the source's own cells. Works with any program: Claude Code, cat, nvim while editing.
 // Overlays are screen-positioned and rebuilt from the viewport after every render, diffed by key, so
 // unchanged math is left alone. The cursor row (or a block containing it) keeps showing the source.
-// Toggle: Cmd-Shift-M. Ignore list: `autoDetectIgnore` in config.json.
-// Uses `term`, `invoke`, `config`, `flash`, `keyBindings`, `cellSize`, `INLINE_OVERFLOW`, `fitInk` from renderer.js
+// Toggle: Cmd-Shift-M (Ctrl-Shift-M off macOS). Ignore list: `autoDetectIgnore` in config.json.
+// Uses `term`, `invoke`, `config`, `flash`, `keyBindings`, `mod`, `isMac`, `cellSize`, `INLINE_OVERFLOW`, `fitInk` from renderer.js
 // and `ANSI_KEYS` from themes.js.
 
 let autoMath = true;
@@ -934,9 +934,9 @@ term.onResize(queueScan);
 term.onCursorMove(queueScan);
 
 keyBindings.push((e) => {
-  if (!(e.metaKey && e.shiftKey && e.key.toLowerCase() === 'm')) return false;
+  if (!(mod(e) && e.shiftKey && e.key.toLowerCase() === 'm')) return false;
   autoMath = !autoMath;
-  flash(`auto math: ${autoMath ? 'on' : 'off'}${autoMath && ignoredBy ? ` (paused for ${ignoredBy})` : ''}  ·  ⌘⇧M`, 1500);
+  flash(`auto math: ${autoMath ? 'on' : 'off'}${autoMath && ignoredBy ? ` (paused for ${ignoredBy})` : ''}  ·  ${isMac ? '⌘⇧M' : 'Ctrl-Shift-M'}`, 1500);
   queueScan();
   return true;
 });

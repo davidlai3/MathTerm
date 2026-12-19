@@ -1,15 +1,13 @@
-# Builds mathterm.app (universal: Apple silicon + Intel) and attaches it to a GitHub Release.
+# Builds mathterm.app (universal: Apple silicon + Intel), a Linux AppImage and .deb, and attaches them to a
+# GitHub Release.
 # Push a tag to release:  git tag v0.1.0 && git push origin v0.1.0
-# Run it by hand from the Actions tab to just get the zip as a build artifact.
+# Run it by hand from the Actions tab to just get the builds as artifacts.
 name: release
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
-
-permissions:
-  contents: write # create the release
 
 jobs:
   macos:
@@ -40,8 +38,51 @@ jobs:
           name: mathterm-macos
           path: mathterm-macos.zip
 
+  linux:
+    runs-on: ubuntu-22.04 # oldest glibc we support: an AppImage only runs on glibc >= the build machine's
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tauri build deps (librsvg and patchelf are for the AppImage)
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (also vendors xterm.js and KaTeX into ui/)
+        run: npm ci
+
+      - name: Build the AppImage and .deb
+        run: npx tauri build --bundles appimage,deb
+
+      - name: Stable file names
+        run: |
+          cp src-tauri/target/release/bundle/appimage/*.AppImage mathterm-linux-x86_64.AppImage
+          cp src-tauri/target/release/bundle/deb/*.deb mathterm-linux-amd64.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mathterm-linux
+          path: |
+            mathterm-linux-x86_64.AppImage
+            mathterm-linux-amd64.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" mathterm-macos.zip --title "mathterm $GITHUB_REF_NAME" --generate-notes
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "mathterm $GITHUB_REF_NAME" --generate-notes

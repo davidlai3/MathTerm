@@ -28,7 +28,7 @@ math over the cells where the source sits, in the source's own colors.
 
 ![A Python file in nvim: LaTeX in code comments is typeset in place, in the comment color](docs/code.png)
 
-Cmd-Shift-M toggles detection.
+Cmd-Shift-M (Ctrl-Shift-M on Linux) toggles detection.
 
 ## PDFs in tmux
 
@@ -36,11 +36,13 @@ Cmd-Shift-M toggles detection.
 with `latexmk -pvc` rebuilding it. It reloads when the file changes and keeps your place. Scroll with the
 trackpad, or `j`/`k`, `space`/`b`, `g`/`G`, `+`/`-` while its pane is active; `q` closes it. mathterm puts it
 on the `PATH` of its shells (and of tmux servers started from them). Local files only. Fillable forms can be
-filled in: click a field, type, Esc to get back to the terminal, Cmd-S to save over the file.
+filled in: click a field, type, Esc to get back to the terminal, Cmd-S (Ctrl-Shift-S on Linux) to save over the file.
 
 ## Install
 
-macOS only for now (Apple silicon and Intel).
+### macOS
+
+Apple silicon and Intel.
 
 1. Download `mathterm-macos.zip` from [Releases](https://github.com/davidlai3/MathTerm/releases) and unzip it.
 2. Move `mathterm.app` to Applications.
@@ -51,13 +53,29 @@ macOS only for now (Apple silicon and Intel).
    xattr -dr com.apple.quarantine /Applications/mathterm.app
    ```
 
+### Linux
+
+x86_64, glibc 2.35+ (Ubuntu 22.04 or newer). Built in CI but not yet tried on real hardware: reports welcome.
+From [Releases](https://github.com/davidlai3/MathTerm/releases), either:
+
+- `mathterm-linux-x86_64.AppImage`: `chmod +x mathterm-linux-x86_64.AppImage`, then run it.
+- `mathterm-linux-amd64.deb` (Debian, Ubuntu): `sudo apt install ./mathterm-linux-amd64.deb`.
+
+Cmd shortcuts become Ctrl-Shift (Ctrl-Shift-C / Ctrl-Shift-V copy and paste), see [Keys](#keys).
+
+### Windows
+
+Not supported natively. The Linux build may run under WSLg (WSL's Linux GUI support); untested.
+
 ### Build from source
 
-Requires Node and Rust (`brew install rust`).
+Requires Node and Rust (`brew install rust` on macOS, [rustup](https://rustup.rs) on Linux). On Linux also
+Tauri's build deps: `sudo apt install build-essential libwebkit2gtk-4.1-dev librsvg2-dev`.
 
 ```sh
 npm install
-npm run app    # builds mathterm.app and installs it in /Applications
+npm run app    # macOS: builds mathterm.app and installs it in /Applications
+npx tauri build --bundles deb   # Linux: .deb in src-tauri/target/release/bundle/deb/
 ```
 
 `npm start` runs it from source instead (dev mode).
@@ -70,7 +88,7 @@ npm run app    # builds mathterm.app and installs it in /Applications
 {
   "theme": "catppuccin-mocha",
   "fontSize": 14,
-  "fontFamily": "Menlo, monospace",
+  "fontFamily": "Menlo, 'DejaVu Sans Mono', monospace",
   "lineHeight": 1.2,
   "autoDetectIgnore": ["*.tex", "*.sty", "*.cls"],
   "renderer": "webgl"
@@ -87,18 +105,21 @@ nvim's `set title`, switching files with `:e` is picked up as well.
 
 `renderer: "dom"` uses xterm's DOM renderer instead of WebGL (slower scrolling; try it if rows draw stale).
 
-| Keys | |
-|---|---|
-| Cmd-N / Cmd-W | New / close window |
-| Cmd-F | Find in scrollback (Enter / Shift-Enter: next / previous, Esc: close) |
-| Ctrl-Cmd-F or Fn-F | Full screen |
-| Cmd-+ / Cmd-- / Cmd-0 | Zoom in / out / reset |
-| Cmd-Shift-M | Toggle math detection |
-| Cmd-click | Open a link (hover shows the URL) |
+### Keys
+
+| macOS | Linux | |
+|---|---|---|
+| Cmd-C / Cmd-V | Ctrl-Shift-C / Ctrl-Shift-V | Copy / paste |
+| Cmd-N / Cmd-W | Ctrl-Shift-N / window manager | New / close window |
+| Cmd-F | Ctrl-Shift-F | Find in scrollback (Enter / Shift-Enter: next / previous, Esc: close) |
+| Ctrl-Cmd-F or Fn-F | F11 | Full screen |
+| Cmd-+ / Cmd-- / Cmd-0 | Ctrl-+ / Ctrl-- / Ctrl-0 | Zoom in / out / reset |
+| Cmd-Shift-M | Ctrl-Shift-M | Toggle math detection |
+| Cmd-click | Ctrl-click | Open a link (hover shows the URL) |
 
 ## Status
 
-Early prototype, macOS only. Known gaps:
+Early prototype. Linux is new and untested outside CI. Known gaps:
 
 - Inline math split across rows by a program that wraps its own output (rather than the terminal wrapping it)
   stays raw LaTeX. Widening the window usually fixes it.

@@ -3,7 +3,7 @@
 // rectangle between them and draws a pdf.js viewer over it. tmux only ever carries the text, so splits, zoom
 // and window switches move or hide the viewer for free. The id only names a registration Rust resolves
 // (`pdf_read` / `pdf_mtime`), so screen text can't open arbitrary files.
-// Uses `term`, `invoke`, `flash`, `cellSize`, `keyBindings` from renderer.js.
+// Uses `term`, `invoke`, `flash`, `cellSize`, `keyBindings`, `isMac`, `mod`, `modKey` from renderer.js.
 
 const PDF_TOP = /\[mathterm-pdf ([0-9a-f]{16})\]/g;
 
@@ -88,7 +88,7 @@ async function openPdfView(id) {
     el.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Escape') term.focus();
-      else if (e.metaKey && e.key === 's') { e.preventDefault(); savePdf(v); }
+      else if (modKey(e, 's')) { e.preventDefault(); savePdf(v); }
     });
     // xterm listens on its whole element: a paste in a field would also go to the pty, a right-click would focus
     // xterm's textarea. Clipboard events also stay with the field.
@@ -151,7 +151,7 @@ async function pollPdfs() {
       if (!v.dirty) await loadPdf(v, mtime);
       else if (v.warnedMtime !== mtime) {
         v.warnedMtime = mtime;
-        flash('pdf changed on disk; unsaved form edits kept (Cmd-S overwrites)', 4000);
+        flash(`pdf changed on disk; unsaved form edits kept (${isMac ? 'Cmd-S' : 'Ctrl-Shift-S'} overwrites)`, 4000);
       }
     } catch (e) {
       // registration gone: the program exited. A missing file (rm + rebuild) keeps the old document.
@@ -160,7 +160,7 @@ async function pollPdfs() {
   }
 }
 
-// Cmd-S: write the filled-in form over the file (Rust writes only the registered path, atomically).
+// Cmd-S (Ctrl-Shift-S off macOS): write the filled-in form over the file (Rust writes only the registered path, atomically).
 async function savePdf(v) {
   if (v.saving) return;
   if (!v.dirty) return flash('nothing to save');
@@ -235,12 +235,13 @@ window.addEventListener('wheel', (e) => {
 }, { capture: true, passive: false });
 
 // Keys while the PDF's pane is active (tmux puts the cursor in the active pane; mathterm-pdf parks it inside).
-// They still reach the program, which ignores them. Cmd-S saves form edits and is consumed.
+// They still reach the program, which ignores them. Cmd-S / Ctrl-Shift-S saves form edits and is consumed.
 keyBindings.push((e) => {
-  if (!pdfViews.size || e.ctrlKey || e.altKey) return false;
+  if (!pdfViews.size || (isMac && e.ctrlKey) || e.altKey) return false;
   const b = term.buffer.active, v = pdfViewAt(b.cursorX, b.cursorY);
   if (!v?.doc) return false;
-  if (e.metaKey) return e.key === 's' && (savePdf(v), true);
+  if (mod(e)) return modKey(e, 's') && (savePdf(v), true);
+  if (e.ctrlKey) return false;
   const page = v.el.clientHeight - 40;
   const act = { j: () => v.el.scrollBy(0, 40), k: () => v.el.scrollBy(0, -40), ' ': () => v.el.scrollBy(0, page),
     b: () => v.el.scrollBy(0, -page), g: () => { v.el.scrollTop = 0; }, G: () => { v.el.scrollTop = v.el.scrollHeight; },

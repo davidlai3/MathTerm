@@ -1,18 +1,20 @@
 # Dev
 
-Needs Rust (`brew install rust`) and Node.
+Needs Rust (`brew install rust`, or rustup on Linux) and Node. Linux also needs
+`sudo apt install build-essential libwebkit2gtk-4.1-dev` (plus `librsvg2-dev patchelf` to bundle an AppImage);
+it pulls in GTK, libsoup and wayland. No tray icon, openssl or libxdo in the dep tree, so Tauri's longer list isn't needed.
 
 ```sh
 npm install        # also copies vendor files into ui/
 npm start          # tauri dev: build + run
-npm run app        # release .app, installed to /Applications
+npm run app        # release .app, installed to /Applications (macOS only; Linux: npx tauri build --bundles deb)
 npm run shot       # launch, `cat demo.md`, screenshot just the window to shot.png, quit
 npm run shot:docs  # nvim on demo.md at 900x700, saved as docs/nvim.png for the README
 npm run shot:code  # nvim on demo.py at 900x700, saved as docs/code.png for the README
 npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
 ```
 
-- Dev hooks (in `main.rs`): `MATHTERM_INIT` (command typed 1.5s after the shell starts), `MATHTERM_SHOT`
+- Dev hooks (in `main.rs`; `MATHTERM_SHOT` / `MATHTERM_SHOT_SIZE` are macOS-only, so are `npm run shot*`): `MATHTERM_INIT` (command typed 1.5s after the shell starts), `MATHTERM_SHOT`
   (screenshot to that path once the INIT command runs `touch $MATHTERM_SHOT.ready`, or after ~20s, then quit),
   `MATHTERM_CONFIG` (config file to use instead of `~/.config/mathterm/config.json`), `MATHTERM_SHOT_SIZE=WxH` (resize 2s in, shot at 6s: print before that to test reflow, or put `sleep 3`
   in `MATHTERM_INIT` to print at the new size).
@@ -33,24 +35,31 @@ npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
   ignored. Overlay children are absolutely positioned instead.
 - App icon: `src-tauri/icons/icon.png` (1024px) and `icon.icns`, both written by `make_icon.py` (Pillow, KaTeX's
   own fonts) on the macOS grid (824px rounded square, transparent margin). Embedded at compile time, so
-  restart `npm start` after changing it.
+  restart `npm start` after changing it. Linux bundles also use `32x32.png`, `128x128.png`, `128x128@2x.png`
+  (hicolor sizes), resized from `icon.png` with `sips -z`: redo them when the icon changes.
 
 - `test/automath.test.js` loads `ui/themes.js` + `ui/automath.js` into a `vm` context with a real
   `@xterm/headless` terminal and stubs for renderer.js's DOM helpers, writes text and asserts on `findMath()`.
   It tests detection and layout decisions, not pixels (use `npm run shot` for those). Values from the vm are another
   realm's arrays, so the harness JSON-clones them before `deepEqual`.
-- Debug capture (dev builds only, `npm start`; `npm run app` has none): Cmd-Shift-D saves every chunk of pty output since the window opened (with the size it
+- Debug capture (dev builds only, `npm start`; `npm run app` has none): Cmd-Shift-D (Linux: Ctrl-Shift-D) saves every chunk of pty output since the window opened (with the size it
   arrived at) plus the current screen to `~/mathterm-debug-<time>.jsonl`. `node test/replay.js <file>` replays
   it into `@xterm/headless` and diffs against the saved screen: same screen means the bytes produce it
   (emulation or the program), different means the app's xterm went somewhere the bytes don't lead (drawing,
   lost bytes). Stops recording after 32 MB. The file holds everything printed in that window.
 
+## CI
+
+`.github/workflows/ci.yml`, every push and PR, `ubuntu-22.04`: `cargo check`, `cargo test` (both `--locked`) and
+`npm test`. Keeps macOS-only code from creeping back in; there's no macOS CI (the release job is the macOS build).
+
 ## Releasing
 
-- `.github/workflows/release.yml` builds a universal `mathterm.app` on a macOS runner and attaches
-  `mathterm-macos.zip` to a GitHub Release. Bump `version` in `package.json`, `src-tauri/tauri.conf.json` and
+- `.github/workflows/release.yml` builds a universal `mathterm.app` on `macos-latest` (`mathterm-macos.zip`) and an
+  AppImage + .deb on `ubuntu-22.04` (`mathterm-linux-x86_64.AppImage`, `mathterm-linux-amd64.deb`; 22.04 because
+  an AppImage only runs on glibc ≥ the build machine's). On a tag, a last job attaches all three to a GitHub Release. Bump `version` in `package.json`, `src-tauri/tauri.conf.json` and
   `src-tauri/Cargo.toml`, commit, then `git tag v0.1.0 && git push origin v0.1.0`. Running the workflow
-  by hand (Actions tab) builds the zip as an artifact without releasing.
+  by hand (Actions tab) builds the files as artifacts without releasing.
 - The app is ad-hoc signed (`signingIdentity: "-"`), not notarized, so users have to right-click → Open
   the first time (README says so). Notarizing needs an Apple Developer ID; Tauri picks it up from the
   `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` (or API key) env vars, which would go in repo secrets.

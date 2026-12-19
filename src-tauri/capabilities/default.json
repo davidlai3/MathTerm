@@ -1,5 +1,6 @@
 {
   "identifier": "default",
   "windows": ["*"],
-  "permissions": ["core:default", "core:window:allow-set-size", "core:window:allow-set-position"]
+  "permissions": ["core:default", "core:window:allow-set-size", "core:window:allow-set-position",
+    "core:window:allow-set-fullscreen", "core:window:allow-is-fullscreen"]
 }
