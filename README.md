@@ -35,7 +35,8 @@ Cmd-Shift-M toggles detection.
 `mathterm-pdf hw7.pdf` shows a PDF in the pane it runs in: a tmux split next to `nvim hw7.tex`, say,
 with `latexmk -pvc` rebuilding it. It reloads when the file changes and keeps your place. Scroll with the
 trackpad, or `j`/`k`, `space`/`b`, `g`/`G`, `+`/`-` while its pane is active; `q` closes it. mathterm puts it
-on the `PATH` of its shells (and of tmux servers started from them). Local files only.
+on the `PATH` of its shells (and of tmux servers started from them). Local files only. Fillable forms can be
+filled in: click a field, type, Esc to get back to the terminal, Cmd-S to save over the file.
 
 ## Install
 

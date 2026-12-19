@@ -2,6 +2,19 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-18: fill and save PDF forms
+- User request: fill in fillable PDFs (a credit application: text fields, a multi-line address, a dropdown) in the
+  `mathterm-pdf` pane. pdf.js's form layer draws the fields; only they take clicks (`.pdf-view` stays
+  `pointer-events: none`), so clicks elsewhere still reach tmux. A focused field keeps keys, paste and right-click
+  away from xterm; Esc gives focus back. Design: `docs/superpowers/specs/2026-12-18-pdf-forms-design.md`.
+- Cmd-S (in a field, or with the cursor in the PDF's pane) writes `doc.saveDocument()` over the file through the new
+  `pdf_write` (raw body, id in the `x-pdf-id` header): only the registered path, via a temp file + rename, symlinks
+  followed, permissions kept. Its returned mtime keeps the poll from reloading our own write.
+- Unsaved edits (tracked from `input`/`change`: pdf.js's `onSetModified` also fires when it draws a checked radio
+  group) block reloads, with one flash per outside change, so a rebuild can't wipe a half-filled form.
+- Verified: `cargo test` (5), `npm test` (87); a shot (window on screen: off-screen shots are blank again) showing the
+  fields; pdf.js `saveDocument` on the form read back by pypdf. Click, type, Cmd-S not yet tried by hand.
+
 ## 2026-12-17: inline \dfrac no longer shrinks the whole formula
 - User report: `$E[..] = \dfrac{\lambda}{\mu}(..)$` rendered tiny. `\dfrac` is ~1.6 rows tall and inline math usually has one,
   so the whole formula was scaled to 62%. Now `\dfrac`, `\dbinom` and `\displaystyle` are dropped when the formula doesn't

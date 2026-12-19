@@ -44,8 +44,9 @@ function findPdfRects(buffer, rows) {
 }
 
 // ---- viewers ----
-// id -> { el, viewer, doc, task, mtime, loading, failed, fit, rect }. Kept while hidden (another tmux window), so
-// switching back doesn't reload; destroyed when the registration goes away (the program exited).
+// id -> { el, viewer, doc, task, mtime, loading, failed, fit, rect, dirty, saving, warnedMtime }. Kept while hidden
+// (another tmux window), so switching back doesn't reload; destroyed when the registration goes away (the program
+// exited). `dirty`: unsaved form edits.
 const pdfViews = new Map();
 const pdfRejected = new Set(); // ids on screen that aren't registered (e.g. `cat` of a file with a marker)
 const pdfChecking = new Set();
@@ -71,14 +72,32 @@ async function openPdfView(id) {
   pdfChecking.add(id);
   try {
     const mtime = await invoke('pdf_mtime', { id });
-    const { PDFViewer, EventBus } = await loadPdfLib();
+    const { lib, PDFViewer, EventBus } = await loadPdfLib();
     const el = document.createElement('div');
     el.className = 'pdf-view';
     el.innerHTML = '<div class="pdfViewer"></div>';
     term.element.querySelector('.xterm-screen').appendChild(el);
     const eventBus = new EventBus();
-    const viewer = new PDFViewer({ container: el, viewer: el.firstChild, eventBus, textLayerMode: 0 });
+    const viewer = new PDFViewer({ container: el, viewer: el.firstChild, eventBus, textLayerMode: 0,
+      annotationMode: lib.AnnotationMode.ENABLE_FORMS });
     const v = { id, el, viewer, eventBus, doc: null, mtime: 0, loading: false, failed: false, fit: true, rect: null };
+    // Only form fields take pointer events (index.html). xterm's mousedown would preventDefault and take focus
+    // back, so a click in a field stops here; a click on the terminal then returns focus to it.
+    el.addEventListener('mousedown', (e) => e.stopPropagation());
+    // Keys typed in a field stay out of the window's handlers (xterm only reads its own textarea).
+    el.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') term.focus();
+      else if (e.metaKey && e.key === 's') { e.preventDefault(); savePdf(v); }
+    });
+    // xterm listens on its whole element: a paste in a field would also go to the pty, a right-click would focus
+    // xterm's textarea. Clipboard events also stay with the field.
+    for (const t of ['paste', 'copy', 'cut']) el.addEventListener(t, (e) => e.stopPropagation());
+    el.addEventListener('contextmenu', (e) => { e.stopPropagation(); e.preventDefault(); }); // no WebKit menu either
+    // Unsaved edits: pdf.js updates its storage on these same events. (Its onSetModified hook also fires when it
+    // draws a checked radio group, and misses edits typed during a save.)
+    for (const t of ['input', 'change']) el.addEventListener(t, () => { v.dirty = true; });
+    el.addEventListener('click', (e) => e.target.closest('a') && e.preventDefault()); // Tab + Enter on a link would navigate the webview away
     pdfViews.set(id, v);
     placePdfViews();
     await loadPdf(v, mtime);
@@ -99,7 +118,7 @@ async function loadPdf(v, mtime) {
     const data = await invoke('pdf_read', { id: v.id });
     const task = (await loadPdfLib()).lib.getDocument({ data: new Uint8Array(data), isEvalSupported: false });
     const doc = await task.promise;
-    if (!pdfViews.has(v.id)) return task.destroy(); // closed meanwhile
+    if (!pdfViews.has(v.id) || v.dirty || v.saving) return task.destroy(); // closed, or a form edited, meanwhile
     const old = v.doc, oldTask = v.task, top = v.el.scrollTop, left = v.el.scrollLeft, scale = v.viewer.currentScaleValue;
     v.eventBus.on('pagesinit', () => {
       v.viewer.currentScaleValue = old ? scale : 'page-width';
@@ -108,6 +127,7 @@ async function loadPdf(v, mtime) {
     }, { once: true });
     v.viewer.setDocument(doc);
     v.doc = doc;
+    v.dirty = false;
     v.task = task;
     oldTask?.destroy(); // pdf.js 6: documents are freed through their loading task
     v.mtime = mtime;
@@ -127,11 +147,34 @@ async function pollPdfs() {
     if (v.el.hidden) continue; // other tmux window: a hidden reload would lose the scroll position (no layout)
     try {
       const mtime = await invoke('pdf_mtime', { id: v.id });
-      if (mtime !== v.mtime) await loadPdf(v, mtime);
+      if (mtime === v.mtime || v.saving) continue; // our own write: savePdf records its mtime
+      if (!v.dirty) await loadPdf(v, mtime);
+      else if (v.warnedMtime !== mtime) {
+        v.warnedMtime = mtime;
+        flash('pdf changed on disk; unsaved form edits kept (Cmd-S overwrites)', 4000);
+      }
     } catch (e) {
       // registration gone: the program exited. A missing file (rm + rebuild) keeps the old document.
       if (String(e).includes('not registered')) closePdfView(v);
     }
+  }
+}
+
+// Cmd-S: write the filled-in form over the file (Rust writes only the registered path, atomically).
+async function savePdf(v) {
+  if (v.saving) return;
+  if (!v.dirty) return flash('nothing to save');
+  v.saving = true;
+  v.dirty = false; // before saving: an edit typed meanwhile sets it again
+  try {
+    const bytes = await v.doc.saveDocument();
+    v.mtime = await invoke('pdf_write', bytes, { headers: { 'x-pdf-id': v.id } });
+    flash('saved');
+  } catch (e) {
+    v.dirty = true; // the edits still block reloads, and Cmd-S retries
+    flash(`pdf: save failed: ${e.message || e}`, 4000);
+  } finally {
+    v.saving = false;
   }
 }
 
@@ -192,11 +235,12 @@ window.addEventListener('wheel', (e) => {
 }, { capture: true, passive: false });
 
 // Keys while the PDF's pane is active (tmux puts the cursor in the active pane; mathterm-pdf parks it inside).
-// They still reach the program, which ignores them.
+// They still reach the program, which ignores them. Cmd-S saves form edits and is consumed.
 keyBindings.push((e) => {
-  if (!pdfViews.size || e.metaKey || e.ctrlKey || e.altKey) return false;
+  if (!pdfViews.size || e.ctrlKey || e.altKey) return false;
   const b = term.buffer.active, v = pdfViewAt(b.cursorX, b.cursorY);
   if (!v?.doc) return false;
+  if (e.metaKey) return e.key === 's' && (savePdf(v), true);
   const page = v.el.clientHeight - 40;
   const act = { j: () => v.el.scrollBy(0, 40), k: () => v.el.scrollBy(0, -40), ' ': () => v.el.scrollBy(0, page),
     b: () => v.el.scrollBy(0, -page), g: () => { v.el.scrollTop = 0; }, G: () => { v.el.scrollTop = v.el.scrollHeight; },

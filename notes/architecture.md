@@ -9,7 +9,7 @@
 | `ui/themes.js` | Built-in color schemes (`default`, `catppuccin-mocha`) in xterm ITheme form. |
 | `ui/automath.js` | Auto-detect mode: scans the viewport for LaTeX in any program's output and overlays typeset math on the source cells. Toggle with Cmd-Shift-M. |
 | `ui/links.js` | Plain-URL links: a link provider that joins a URL across row breaks, xterm's soft wraps and, per pane (`paneRanges`), rows reaching the pane's edge (tmux and editors wrap with cursor moves). Uses auto-detect's `rowCells`, so loads after `automath.js`. |
-| `ui/pdf.js` | PDF pane: finds `bin/mathterm-pdf`'s markers on every render (`findPdfRects`) and puts a lazily imported pdf.js viewer over that rectangle; polls `pdf_mtime` to reload; wheel and keys scroll it. |
+| `ui/pdf.js` | PDF pane: finds `bin/mathterm-pdf`'s markers on every render (`findPdfRects`) and puts a lazily imported pdf.js viewer over that rectangle; polls `pdf_mtime` to reload; wheel and keys scroll it. Form fields (pdf.js form layer) are the only part that takes clicks; Cmd-S saves them through `pdf_write`, and unsaved edits block reloads. |
 | `bin/mathterm-pdf` | Registers a PDF (`~/.cache/mathterm/pdf/<id>` = absolute path), draws the two markers in its pane, redraws on resize and every second, `q` quits and unregisters. |
 | `ui/index.html` | Loads xterm.js, KaTeX, and styles for overlays / the measuring probe. |
 | `ui/vendor/` | Copied from `node_modules` by `npm run vendor` (runs on `postinstall`). Gitignored. |

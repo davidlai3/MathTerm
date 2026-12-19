@@ -36,6 +36,9 @@
     #find input { width: 200px; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; }
     .pdf-view { position: absolute; overflow: auto; z-index: 6; pointer-events: none; background: var(--bg); }
     .pdf-view[hidden] { display: none; }
+    /* Only form fields take clicks; pdf.js's sections (links, popups) would otherwise catch them. */
+    .pdf-view .annotationLayer section { pointer-events: none; }
+    .pdf-view .annotationLayer :is(input, textarea, select) { pointer-events: auto; }
     #find .count { color: var(--dim); min-width: 3em; text-align: right; }
   </style>
 </head>

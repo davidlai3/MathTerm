@@ -407,8 +407,39 @@ fn pdf_read(id: String) -> Result<tauri::ipc::Response, String> {
 /// Modification time (ms since the epoch) of a registered PDF; polled to reload it.
 #[tauri::command]
 fn pdf_mtime(id: String) -> Result<u64, String> {
-    let m = std::fs::metadata(registered(&pdf_dir(), &id)?).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+    mtime_ms(&registered(&pdf_dir(), &id)?)
+}
+
+fn mtime_ms(path: &std::path::Path) -> Result<u64, String> {
+    let m = std::fs::metadata(path).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
     Ok(m.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis() as u64)
+}
+
+/// Replace a registered PDF's contents atomically (temp file + rename), keeping its permissions. A symlink
+/// registration is resolved first, so the link survives and the real file is replaced. Returns the real path.
+fn write_registered(dir: &std::path::Path, id: &str, data: &[u8]) -> Result<std::path::PathBuf, String> {
+    let target = std::fs::canonicalize(registered(dir, id)?).map_err(|e| e.to_string())?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().ok_or("no file name")?);
+    name.push(".mathterm-tmp");
+    let tmp = target.with_file_name(name);
+    let result = std::fs::write(&tmp, data)
+        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::metadata(&target)?.permissions()))
+        .and_then(|_| std::fs::rename(&tmp, &target));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(target)
+}
+
+/// Save filled-in form data: raw PDF bytes as the body, registration id in the `x-pdf-id` header.
+/// Returns the new mtime (ms) so the pane can tell its own write from an external change.
+#[tauri::command]
+fn pdf_write(request: tauri::ipc::Request) -> Result<u64, String> {
+    let id = request.headers().get("x-pdf-id").and_then(|v| v.to_str().ok()).ok_or("missing x-pdf-id")?;
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else { return Err("expected raw bytes".into()) };
+    mtime_ms(&write_registered(&pdf_dir(), id, data)?)
 }
 
 /// Debug build (`tauri dev`)? Gates dev-only frontend features like the debug capture.
@@ -504,15 +535,16 @@ fn main() {
                 window.state::<Foreground>().0.lock().unwrap().remove(window.label());
             }
         })
-        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, pdf_read, pdf_mtime])
+        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, pdf_read, pdf_mtime, pdf_write])
         .run(tauri::generate_context!())
         .expect("error while running mathterm");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::registered;
+    use super::{registered, write_registered};
     use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn setup(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("mathterm-test-{name}-{}", std::process::id()));
@@ -547,5 +579,41 @@ mod tests {
             fs::write(reg.join(ID), format!("{target}\n")).unwrap();
             assert!(registered(&reg, ID).is_err(), "{target}");
         }
+    }
+
+    #[test]
+    fn write_registered_replaces_file() {
+        let d = setup("wr");
+        let pdf = d.join("x.pdf");
+        fs::write(&pdf, b"%PDF old").unwrap();
+        fs::set_permissions(&pdf, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::write(d.join("reg").join(ID), format!("{}\n", pdf.display())).unwrap();
+        let path = write_registered(&d.join("reg"), ID, b"%PDF new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"%PDF new");
+        assert_eq!(fs::read(&pdf).unwrap(), b"%PDF new");
+        assert_eq!(fs::metadata(&pdf).unwrap().permissions().mode() & 0o777, 0o640);
+        let mut names: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["reg", "x.pdf"]);
+    }
+
+    #[test]
+    fn write_registered_follows_symlink() {
+        let d = setup("wl");
+        fs::write(d.join("real.pdf"), b"%PDF old").unwrap();
+        symlink(d.join("real.pdf"), d.join("link.pdf")).unwrap();
+        fs::write(d.join("reg").join(ID), format!("{}\n", d.join("link.pdf").display())).unwrap();
+        write_registered(&d.join("reg"), ID, b"%PDF new").unwrap();
+        assert!(fs::symlink_metadata(d.join("link.pdf")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(d.join("real.pdf")).unwrap(), b"%PDF new");
+    }
+
+    #[test]
+    fn write_registered_rejects_unregistered() {
+        let d = setup("wu");
+        assert!(write_registered(&d.join("reg"), "../etc", b"x").is_err());
+        assert!(write_registered(&d.join("reg"), ID, b"x").is_err());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1); // only reg/
+        assert_eq!(fs::read_dir(d.join("reg")).unwrap().count(), 0);
     }
 }

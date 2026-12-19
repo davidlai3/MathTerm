@@ -1,7 +1,8 @@
 #!/bin/bash
 # Show a PDF in this terminal pane (tmux or not) inside mathterm: this draws two markers, mathterm draws the
 # PDF over the rectangle between them and reloads it when the file changes. Scroll with the trackpad, or
-# j/k, space/b, g/G, +/- while this pane is active. q quits. See ui/pdf.js.
+# j/k, space/b, g/G, +/- while this pane is active. q quits. Form fields can be clicked and filled; Cmd-S saves
+# them over the file. See ui/pdf.js.
 set -u
 [[ $# -eq 1 && -f $1 && $1 == *.[pP][dD][fF] ]] || { echo "usage: mathterm-pdf FILE.pdf (an existing PDF)" >&2; exit 1; }
 file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")

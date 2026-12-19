@@ -66,7 +66,9 @@ term.focus();
 // No WebKit context menu (Spelling, Font, AutoFill... for xterm's hidden textarea). Programs with mouse
 // reporting (tmux) still get the right click.
 document.addEventListener('contextmenu', (e) => e.preventDefault());
-window.addEventListener('focus', () => (findBox.hidden ? term : findInput).focus());
+// A focused PDF form field (pdf.js) keeps focus.
+window.addEventListener('focus', () => document.activeElement?.closest('.pdf-view')
+  || (findBox.hidden ? term : findInput).focus());
 // DEBUG(focus): event log, shown on every focus. Read it after the click that unfreezes the window.
 // "native-focus" comes from main.rs; "frames resumed" is a gap in animation frames (= nothing was drawn).
 // Dev builds only.
