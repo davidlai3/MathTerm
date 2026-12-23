@@ -75,6 +75,8 @@ measured ink, seeded random screens scrolled step by step), then fixed:
   renderer; scan time unchanged (0.9 ms, 200x60). Overlays also checked in a system WKWebView. Not verified: the app
   window itself (off-screen shots are still blank, see dev.md).
 
+**v0.1.6 released 2026-12-17** (commit `c3d4d1a`): everything below.
+
 ## 2026-12-11: less idle work, smaller app
 - User request: more power efficient and lightweight. Measured on the running app first: the main process sat at
   3-4% CPU with ~20 wakeups/s, from auto-detect's ignore check: `setInterval(checkIgnore, 500)` called Rust's
@@ -208,6 +210,8 @@ measured ink, seeded random screens scrolled step by step), then fixed:
 - Verified: `npm test` (53 pass, 4 todo), `cargo test` (2); screenshots of the plain window, nvim + PDF in a
   tmux split, and a rebuild (`pdflatex` while open) with the PDF pane zoomed (`resize-pane -Z`). Not
   exercised: the keys and scroll restore across a reload (shot mode has no keyboard or trackpad).
+
+**v0.1.5 released 2026-12-01** (commit `835db56`): everything below.
 
 ## 2026-11-30: wrapped lines in nvim $$ blocks keep their first characters
 - A long line inside a multi-row `$$` block, wrapped by nvim (`number`, `linebreak`), lost the first characters of
