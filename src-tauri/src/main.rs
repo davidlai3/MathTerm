@@ -1,3 +1,4 @@
+mod images;
 mod pty;
 
 use portable_pty::CommandBuilder;
@@ -443,6 +444,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             fn_f_fullscreen();
             open_window(app.handle(), "main", None, false)?;
+            std::thread::spawn(|| images::prune(&images::dir(), std::time::Duration::from_secs(30 * 24 * 3600)));
             #[cfg(target_os = "macos")]
             if let Ok(path) = std::env::var("MATHTERM_SHOT") {
                 shot_after_delay(app, path);
@@ -462,7 +464,8 @@ fn main() {
                 window.state::<Foreground>().0.lock().unwrap().remove(window.label());
             }
         })
-        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, paste, pdf_read, pdf_mtime, pdf_write])
+        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, paste, pdf_read, pdf_mtime, pdf_write,
+            images::image_register, images::image_read, images::image_mtime])
         .run(tauri::generate_context!())
         .expect("error while running mathterm");
 }
