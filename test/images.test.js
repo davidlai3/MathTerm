@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
 const { Terminal } = require('@xterm/headless');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, '..', 'ui', f), 'utf8');
@@ -181,4 +183,63 @@ test('a reload shows the new image and frees the old one', async () => {
   await p.run(`loadImage('${ID}')`);
   assert.deepEqual(p.drawn().map((d) => d.src), ['blob:2']);
   assert.deepEqual([...p.urls], ['blob:2']);
+});
+
+// ---- bin/mathterm-img ----
+const SCRIPT = path.join(__dirname, '..', 'bin', 'mathterm-img');
+const PNG = path.join(__dirname, '..', 'src-tauri', 'icons', '32x32.png');
+
+// Runs the script without a terminal (so 80x24 is assumed) in a home of its own.
+function mathtermImg(args, size) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mtimg-')));
+  const file = path.join(home, "it's a plot.png");
+  fs.copyFileSync(PNG, file);
+  fs.writeFileSync(path.join(home, 'notes.txt'), 'x');
+  const env = { ...process.env, HOME: home, ...(size && { MATHTERM_IMG_SIZE: size }) };
+  const r = spawnSync(SCRIPT, args ?? [file], { env, cwd: home, encoding: 'utf8' });
+  const reg = path.join(home, '.cache/mathterm/img');
+  return { ...r, file, reg, ids: fs.existsSync(reg) ? fs.readdirSync(reg) : [] };
+}
+const boxOf = (out) => out.match(/\/(\d+x\d+)\]/)[1];
+
+test('script: registers the file and prints its markers', () => {
+  const r = mathtermImg();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.ids.length, 1);
+  assert.equal(fs.readFileSync(path.join(r.reg, r.ids[0]), 'utf8'), `${r.file}\n`);
+  assert.equal(fs.statSync(r.reg).mode & 0o777, 0o700);
+  assert.equal(r.stdout, `[mt-img ${r.ids[0]} 1/2x4]\n[mt-img ${r.ids[0]} 2/2x4]\n`);
+});
+
+test('script: a relative path is registered as an absolute one', () => {
+  const r = mathtermImg(["./it's a plot.png"]);
+  assert.equal(fs.readFileSync(path.join(r.reg, r.ids[0]), 'utf8'), `${r.file}\n`);
+});
+
+test('script: what it prints is what the terminal draws', async () => {
+  const r = mathtermImg(null, '400x100');
+  const p = await page({ cols: 80, rows: 24 });
+  await p.write(r.stdout.replaceAll('\n', '\r\n'));
+  assert.deepEqual(await p.runs(), [{ id: r.ids[0], x: 0, y: 0, row: 0, n: 5, rows: 5, cols: 50, clip: 50 }]);
+});
+
+test('script: shrunk to the terminal\'s width and half its height', () => {
+  const box = (size) => boxOf(mathtermImg(null, size).stdout);
+  assert.equal(box('4000x1000'), '8x80');
+  assert.equal(box('1800x1400'), '12x38');
+  assert.equal(box('100x9000'), '12x1');
+});
+
+test('script: a file whose size is not known still gets a box', () => {
+  assert.equal(boxOf(mathtermImg(null, 'none').stdout), '12x40');
+});
+
+test('script: no image, no registration', () => {
+  for (const args of [[], ['nope.png'], ['notes.txt'], ['.'], ["it's a plot.png", 'extra']]) {
+    const r = mathtermImg(args);
+    assert.equal(r.status, 1, args.join(' '));
+    assert.match(r.stderr, /usage: mathterm-img/);
+    assert.equal(r.stdout, '');
+    assert.deepEqual(r.ids, []);
+  }
 });

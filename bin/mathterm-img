@@ -1,0 +1,43 @@
+#!/bin/bash
+# Print an image in this terminal (tmux or not) inside mathterm: this prints one marker per row, and mathterm draws
+# the image over them. See ui/images.js.
+set -u
+shopt -s extglob
+[[ $# -eq 1 && -f $1 && $1 == *.@([pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[sS][vV][gG]) ]] || {
+  echo "usage: mathterm-img FILE (an existing png, jpg, gif, webp or svg)" >&2
+  exit 1
+}
+(( $(wc -c < "$1") <= 50 * 1024 * 1024 )) || { echo "mathterm-img: larger than 50 MB: $1" >&2; exit 1; }
+file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+
+read -r term_rows term_cols < <(stty size <&1 2>/dev/null || echo 24 80)
+# Pixel size: the last "W x H" `file` reports (a JPEG's density, 72x72, comes before it)
+size=${MATHTERM_IMG_SIZE:-$(file -b "$file" | grep -oE '[0-9]+ ?x ?[0-9]+' | tail -1 | tr -d ' ')}
+max=$(( term_rows / 2 > 0 ? term_rows / 2 : 1 ))
+if [[ $size =~ ^([1-9][0-9]*)x([1-9][0-9]*)$ ]]; then
+  w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
+  # ponytail: takes a cell to be 8x20 px, about the default font; the image keeps its proportions inside its box anyway
+  cols=$(( (w + 7) / 8 ))
+  (( cols > term_cols )) && cols=$term_cols
+  rows=$(( (cols * 8 * h + w * 20 - 1) / (w * 20) ))
+  if (( rows > max )); then
+    rows=$max
+    cols=$(( rows * 20 * w / (h * 8) ))
+    (( cols < 1 )) && cols=1
+  fi
+else
+  rows=$(( max < 12 ? max : 12 ))
+  cols=$(( term_cols < 40 ? term_cols : 40 ))
+fi
+
+id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+last="[mt-img $id $rows/${rows}x$cols]"
+(( ${#last} <= term_cols )) || { echo "mathterm-img: needs ${#last} columns" >&2; exit 1; }
+
+dir=$HOME/.cache/mathterm/img
+umask 077 # which images you're viewing is nobody else's business
+mkdir -p "$dir"
+printf '%s\n' "$file" > "$dir/$id"
+for (( row = 1; row <= rows; row++ )); do
+  printf '[mt-img %s %d/%dx%d]\n' "$id" "$row" "$rows" "$cols"
+done
