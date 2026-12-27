@@ -264,6 +264,40 @@ test('unstrip repairs eaten escapes', () => {
   assert.equal(u('a\\ b'), 'a\\ b', 'control space outside environments is left alone');
 });
 
+test('unstrip puts back the backslash of \{ and \}', () => {
+  const u = setup().g('unstrip');
+  // a delimiter has to follow these, and a bare brace isn't one
+  assert.equal(u('f(x) = \\left{ x \\right.'), 'f(x) = \\left\\{ x \\right.');
+  assert.equal(u('\\bigl{ a \\bigr}'), '\\bigl\\{ a \\bigr\\}');
+  assert.equal(u('\\big{(} a \\big{)}'), '\\big{(} a \\big{)}', 'a delimiter in braces is valid LaTeX');
+  // braces around a list or a condition, which grouping never needs
+  assert.equal(u('{1, \\ldots, m}'), '\\{1, \\ldots, m\\}');
+  assert.equal(u('x \\in {0, 1}'), 'x \\in \\{0, 1\\}');
+  assert.equal(u('S = { x \\in \\mathbb{R} : x^{2} < 2 }'), 'S = \\{ x \\in \\mathbb{R} : x^{2} < 2 \\}');
+  assert.equal(u('{ x | x > 0 }'), '\\{ x | x > 0 \\}');
+  assert.equal(u('\\{1, 2\\}'), '\\{1, 2\\}', 'already escaped');
+  for (const t of ['x^{a, b}', 'x_{i, j}', '\\frac{a, b}{c, d}', '\\mathbf {a, b}', '\\sqrt[3]{a, b}', '1{,}000', '{n \\choose k}',
+    '{x}', '{\\bf a, b}', '{f(a, b)}', '\\begin{array}{c|c}a, b\\end{array}', '{\\displaystyle a, b}']) assert.equal(u(t), t);
+});
+
+// nvim in normal mode conceals the backslash of `\{` in markdown. With treesitter, grouping braces have the bracket
+// color and the concealed ones the math's, as captured from nvim 0.12 (catppuccin).
+test('concealed \\{ is told from grouping by its color', async () => {
+  const math = '\x1b[38;2;137;180;250m', br = '\x1b[38;2;147;153;178m';
+  const lines = [`${math}$x_${br}{${math}n${br}}${math}$`, '', `${math}$\\{y_n\\}$`.replace(/\\/g, ''), '', `${math}$${br}{${math}z${br}}${math}$`, '',
+    `${math}$$`, `A = {`, `y_${br}{${math}n${br}}${math} }`, '$$', '\x1b[0m'];
+  const got = async (l) => texs(await setup().screen(l)).map((t) => t.replace(/\s+/g, ' ')).sort();
+  assert.deepEqual(await got(lines), ['A = \\{ y_{n} \\}', '\\{y_n\\}', 'x_{n}', '{z}']);
+  const plainText = lines.map((l) => l.replace(/\x1b\[[\d;]*m/g, ''));
+  assert.deepEqual(await got(plainText), ['A = { y_{n} }', 'x_{n}', '{y_n}', '{z}'], 'no colors: nothing to go by');
+});
+
+test('marked braces are redrawn as braces in the text around math', async () => {
+  const math = '\x1b[38;2;137;180;250m', br = '\x1b[38;2;147;153;178m';
+  const f = await setup({ cols: 30 }).screen([`${math}$x_${br}{${math}n${br}}${math}$ and {b} then some more words here`]);
+  assert.ok(f[0].parts.join('').endsWith(' and {b} then some more words here'), JSON.stringify(f));
+});
+
 test('compact drops display-size commands only', () => {
   const c = setup().g('compact');
   assert.equal(c('\\dfrac{\\lambda}{\\mu}x + \\dbinom{n}{k}'), '\\frac{\\lambda}{\\mu}x + \\binom{n}{k}');
@@ -301,12 +335,64 @@ test('ink is measured with a class KaTeX really uses', () => {
   assert.ok(katex.renderToString('x').includes(`class="${sel}"`));
 });
 
-test('\\label is dropped, \\href renders, other untrusted commands stay source', () => {
+test('\\label is dropped, links are styled but no anchors, other untrusted commands stay source', () => {
   const k = setup().g('katexHtml');
   assert.ok(k('a=b \\label{eq:1}', true));
   assert.ok(!k('a=b \\label{eq:1}', true).includes('>eq'));
-  assert.ok(k('\\href{http://a.b}{x}', false).includes('<a '));
-  assert.equal(k('\\includegraphics{a.png}', false), null);
+  for (const t of ['\\href{http://a.b}{x}', '\\url{https://a.b/c}']) {
+    assert.ok(k(t, false), t);
+    assert.doesNotMatch(k(t, false), /<a\b|href=/, 'the window could be navigated through it');
+  }
+  assert.equal(k('\\href{javascript:alert(1)}{x}', false), null);
+  assert.equal(k('\\includegraphics{x.png}', false), null);
+});
+
+// What's on screen must be readable: a command an agent asks to run, or a diff, could hide a part of itself in math.
+test('math that could hide text stays source', () => {
+  const k = setup().g('katexHtml');
+  for (const t of ['\\phantom{";touch PWNED;"}', '\\hphantom{touch}', '\\vphantom{a;b}', '\\phantom{\\text{not}}', 'x \\label{;touch PWNED;}',
+    'x % touch PWNED', '\\def\\x#1{}\\x{touch PWNED}', '\\newcommand{\\x}{y} z', '\\let\\x y', '\\mathchoice{a}{b}{touch}{d}',
+    '\\@secondoftwo{touch}{x}', '\\TextOrMath{touch}{x}', '\\message{touch}x', '\\show x', '\\html@mathml{a}{b}', '\\smash[touch]{x}',
+    '\\color{transparent}touch', '\\textcolor{black}{touch}', '\\color{#1e1e1e}touch', '\\colorbox{red}{\\color{red}touch}',
+    '\\hspace{-50em}touch', '\\kern-40em x', '\\rlap{touch}\\rule{9em}{1em}', '\\href{https://a.b/;touch}{x}',
+    'ab\\mkern-9mu\\rule{9em}{1em}', 'touch \\\\[-2em] x', '\\!'.repeat(200) + 'x']) assert.equal(k(t, false), null, t);
+  for (const t of ['\\phantom{-}1', '\\vphantom{\\frac{a}{b}} x', '\\hphantom{x_1 +} y', '\\color{red} x', '\\textcolor{blue}{x + y}', '50\\%',
+    'a\\!\\left(b\\right)', '\\mathrel{\\perp\\mkern-9mu\\perp}', '\\smash{x}', '\\smash[b]{x}', 'x \\hspace{1cm} \\text{if } x > 0',
+    '\\rlap{/}p', '\\begin{matrix} a \\\\[-3pt] b \\end{matrix}', '\\rule{1em}{1pt}']) assert.ok(k(t, false), t);
+});
+
+test('every KaTeX command that drops its arguments is covered', (t0) => {
+  t0.mock.method(console, 'warn', () => {}); // KaTeX's notes on text-only accents
+  const k = setup().g('katexHtml');
+  const all = [...fs.readFileSync(require.resolve('katex/dist/katex.js'), 'utf8').matchAll(/["'`]\\\\([a-zA-Z@]+\*?)["'`]/g)].map((m) => `\\${m[1]}`);
+  assert.ok(all.length > 900);
+  for (const c of new Set(all)) {
+    for (const t of [`${c}{QQQ}{WWW}{ZZZ}{JJJ}`, `${c}{QQQ}{WWW}`, `${c}{QQQ}`, `${c}[QQQ]{WWW}`, `${c}{1em}{QQQ}`, `${c}{\\x}{QQQ}`, `\\text{${c}{QQQ}{WWW}}`]) {
+      const h = k(t, false);
+      if (h === null) continue;
+      const seen = h.replace(/<span[^>]*color:transparent[^>]*>[^<]*<\/span>|<span class="katex-mathml">.*?<\/math><\/span>/g, '').replace(/<[^>]*>/g, '');
+      for (const w of t.match(/QQQ|WWW|ZZZ|JJJ/g)) assert.ok(seen.split(w[0]).length > 3, `${t} hides ${w}`);
+    }
+  }
+});
+
+test('floods of math stay cheap', async () => {
+  const t = setup({ cols: 400, rows: 110 });
+  await t.write('\\('.repeat(400 * 100 / 2));
+  const t0 = performance.now();
+  t.g('findMath')();
+  assert.ok(performance.now() - t0 < 150, `${performance.now() - t0} ms`);
+  const t1 = performance.now();
+  t.g('unstrip')(`${'{a, '.repeat(20000)}b${'}'.repeat(20000)}`);
+  assert.ok(performance.now() - t1 < 150, `nested sets: ${performance.now() - t1} ms`);
+  const k = t.g('katexHtml');
+  assert.equal(k('x+'.repeat(5000) + 'x', false), null, 'too long');
+  for (let i = 0; i < 2500; i++) k(`x_{${i}}`, false);
+  assert.ok(t.g('htmlCache').size <= 2000);
+});
+
+test('\\[ .. \\] with a row spacing \\\\[2pt] is still one match', async () => {
+  assert.deepEqual(texs(await setup().screen(['\\[ \\begin{matrix} a \\\\[2pt] b \\end{matrix} \\]'])), ['\\begin{matrix} a \\\\[2pt] b \\end{matrix}']);
 });
 
 test('$$ block with content on its delimiter rows', async () => {

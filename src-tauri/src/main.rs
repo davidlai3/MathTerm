@@ -1,72 +1,23 @@
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+mod pty;
+
+use portable_pty::CommandBuilder;
+use pty::{size, Pty};
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
-
-struct Pty {
-    /// To the pty's writer thread. A write blocks once the pty's input queue (~1 KB on macOS) is full, until
-    /// the program reads it: done on the main thread (sync commands run there), a big paste froze the window.
-    writer: Sender<Vec<u8>>,
-    master: Box<dyn MasterPty + Send>,
-    out: Arc<(Mutex<Out>, Condvar)>,
-}
-
-/// Pty output on its way to the window, with flow control: one `pty` event at a time, the next when the
-/// frontend acks it (`ack`, held back while xterm has a backlog to parse). Reads in between pile up in `buf`,
-/// and at OUT_MAX the reader stops reading, so the program blocks on its write like in any terminal. Without
-/// this a program printing in a loop outran xterm's parser (`yes` in a big window: ~0.5s of backlog per
-/// second), and the window kept printing long after Ctrl-C.
-#[derive(Default)]
-struct Out {
-    buf: Vec<u8>,
-    in_flight: bool,
-    closed: bool, // window gone: nobody will ack
-}
-const OUT_MAX: usize = 128 * 1024;
-
-/// Send what's buffered, unless an event is still unacked. A UTF-8 char split across reads stays in `buf`.
-fn flush(window: &WebviewWindow, out: &mut Out) {
-    if out.in_flight {
-        return;
-    }
-    let valid = match std::str::from_utf8(&out.buf) {
-        Err(e) if e.error_len().is_none() => e.valid_up_to(), // incomplete tail: keep it
-        _ => out.buf.len(),
-    };
-    if valid == 0 {
-        return;
-    }
-    let chunk = String::from_utf8_lossy(&out.buf[..valid]).into_owned();
-    out.buf.drain(..valid);
-    out.in_flight = window.emit_to(EventTarget::webview_window(window.label()), "pty", chunk).is_ok();
-}
-
-/// The frontend is ready for more: after each `pty` event, and when a reloaded page starts over.
-fn acked(window: &WebviewWindow, pty: &Pty) {
-    let mut out = pty.out.0.lock().unwrap();
-    out.in_flight = false;
-    flush(window, &mut out);
-    pty.out.1.notify_one();
-}
 
 #[tauri::command]
 fn ack(window: WebviewWindow, session: State<Session>) {
     if let Some(p) = session.0.lock().unwrap().get(window.label()) {
-        acked(&window, p);
+        p.acked();
     }
 }
 
 /// One shell per window, keyed by window label.
 #[derive(Default)]
 struct Session(Mutex<HashMap<String, Pty>>);
-
-fn size(cols: u16, rows: u16) -> PtySize {
-    PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
-}
 
 /// A window from tauri.conf.json's window settings (size, background throttling), so the launch window and
 /// Cmd-N windows are the same. On macOS its web view is also allowed past 60fps: WKWebView caps a page's
@@ -81,6 +32,9 @@ fn open_window(app: &AppHandle, label: &str, position: Option<(f64, f64)>, fulls
     if let Some((x, y)) = position {
         b = b.position(x, y);
     }
+    // The page is the terminal, and it can type into the shell: nothing on it may lead anywhere else.
+    // (`tauri dev` serves it over http.)
+    b = b.on_navigation(|url| cfg!(debug_assertions) || url.scheme() == "tauri");
     if fullscreen {
         // the page skips sizeToCells: resizing a window that is going full screen fights the transition
         b = b.fullscreen(true).initialization_script("window.__fullscreen = true");
@@ -117,11 +71,9 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
     let label = window.label().to_string();
     let mut sessions = session.0.lock().unwrap();
     if let Some(p) = sessions.get(&label) {
-        acked(&window, p); // webview reloaded: keep the existing shell (the old page's ack is never coming)
+        p.acked(); // webview reloaded: keep the existing shell (the old page's ack is never coming)
         return Ok(());
     }
-    let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
-
     let fallback = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" };
     let mut cmd = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| fallback.into()));
     cmd.arg("-l");
@@ -141,41 +93,11 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
         cmd.env("LANG", "en_US.UTF-8");
     }
 
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let mut pty_writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    let (writer, to_write) = channel::<Vec<u8>>();
-    std::thread::spawn(move || {
-        for data in to_write {
-            if pty_writer.write_all(&data).is_err() {
-                break;
-            }
-        }
-    });
-
-    let out = Arc::new((Mutex::new(Out::default()), Condvar::new()));
-    let reader_out = out.clone();
-    let reader_window = window.clone();
-    std::thread::spawn(move || {
-        let window = reader_window;
-        let (lock, room) = &*reader_out;
-        let mut buf = [0u8; 8192];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            let mut out = lock.lock().unwrap();
-            out.buf.extend_from_slice(&buf[..n]);
-            flush(&window, &mut out);
-            drop(room.wait_while(out, |o| o.buf.len() >= OUT_MAX && !o.closed).unwrap());
-        }
-        // Shell exited: close its window (the app quits after the last one).
-        let _ = child.wait();
-        let _ = window.close();
-    });
-
-    sessions.insert(label.clone(), Pty { writer, master: pair.master, out });
+    let (to_window, exited) = (window.clone(), window.clone());
+    let emit = move |chunk| to_window.emit_to(EventTarget::webview_window(to_window.label()), "pty", chunk).is_ok();
+    // Shell exited: close its window (the app quits after the last one).
+    let pty = Pty::spawn(cmd, size(cols, rows), emit, move || { let _ = exited.close(); })?;
+    sessions.insert(label.clone(), pty);
 
     // dev hook: type a command once the shell is up (see notes/dev.md). Typed immediately, zsh sometimes
     // dropped the Enter while it was still initializing, and the command sat at the prompt.
@@ -183,8 +105,8 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
         let app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            if let Some(p) = app.state::<Session>().0.lock().unwrap().get_mut("main") {
-                let _ = p.writer.send(format!("{init}\r").into_bytes());
+            if let Some(p) = app.state::<Session>().0.lock().unwrap().get("main") {
+                p.write(format!("{init}\r"));
             };
         });
     }
@@ -194,7 +116,7 @@ fn start(app: AppHandle, window: WebviewWindow, session: State<Session>, cols: u
 #[tauri::command]
 fn write(window: WebviewWindow, session: State<Session>, data: String) {
     if let Some(p) = session.0.lock().unwrap().get(window.label()) {
-        let _ = p.writer.send(data.into_bytes());
+        p.write(data);
     }
 }
 
@@ -352,12 +274,16 @@ fn config() -> String {
     path.ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()
 }
 
-/// Open an OSC 8 link in the default handler (`open`, `xdg-open` on Linux). Links come from arbitrary program
-/// output (`cat`-ing a file is enough), so only web and mail URLs are allowed. The prefix check also rules out
-/// option injection, and the URL is an argument, not shell text.
+/// Links come from arbitrary program output (`cat`-ing a file is enough), so only web and mail URLs are allowed.
+/// The prefix check also rules out option injection.
+fn openable(url: &str) -> bool {
+    ["https://", "http://", "mailto:"].iter().any(|p| url.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
+}
+
+/// Open a link in the default handler (`open`, `xdg-open` on Linux). The URL is an argument, not shell text.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !["https://", "http://", "mailto:"].iter().any(|p| url.starts_with(p)) {
+    if !openable(&url) {
         return Err(format!("refusing to open {url}"));
     }
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -532,10 +458,7 @@ fn main() {
                 refocus_webview(window);
             }
             if let tauri::WindowEvent::Destroyed = event {
-                if let Some(p) = window.state::<Session>().0.lock().unwrap().remove(window.label()) {
-                    p.out.0.lock().unwrap().closed = true; // a reader waiting for room would never wake
-                    p.out.1.notify_one();
-                }
+                window.state::<Session>().0.lock().unwrap().remove(window.label());
                 window.state::<Foreground>().0.lock().unwrap().remove(window.label());
             }
         })
@@ -546,7 +469,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{registered, write_registered};
+    use super::{openable, registered, write_registered};
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
@@ -557,6 +480,16 @@ mod tests {
         d
     }
     const ID: &str = "0123456789abcdef";
+
+    #[test]
+    fn only_web_and_mail_links_open() {
+        for url in ["https://a.b/c", "HTTPS://A.B", "http://a.b", "mailto:x@a.b", "Mailto:x@a.b"] {
+            assert!(openable(url), "{url}");
+        }
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "-a Calculator", "https:/", "", "é", "ssh://a.b"] {
+            assert!(!openable(url), "{url}");
+        }
+    }
 
     #[test]
     fn registered_accepts_existing_pdf() {

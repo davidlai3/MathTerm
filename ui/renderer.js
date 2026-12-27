@@ -13,7 +13,8 @@ const modKey = (e, k) => mod(e) && (isMac ? e.key : e.key.toLowerCase()) === k;
 // Links (OSC 8 hyperlinks here, plain URLs in links.js): show the target on hover, open with Cmd-click
 // (Ctrl-click off macOS; plain clicks still select text)
 const links = {
-  activate: (e, uri) => { if (isMac ? e.metaKey : e.ctrlKey) invoke('open_url', { url: uri }); },
+  allowNonHttpProtocols: true, // for mailto: (Rust's open_url decides, and says so if it won't)
+  activate: (e, uri) => { if (isMac ? e.metaKey : e.ctrlKey) invoke('open_url', { url: uri }).catch((err) => flash(err, 4000)); },
   hover: (_, uri) => { statusBar.textContent = `${uri}  ·  ${isMac ? '⌘' : 'Ctrl'}-click to open`; statusBar.hidden = false; },
   leave: () => { statusBar.hidden = true; },
 };
@@ -24,16 +25,27 @@ const term = new Terminal({
   lineHeight: 1.2, // breathing room for text, and taller rows for math to grow into
   theme: THEMES.default,
   linkHandler: links,
+  // nvim saves the shell's title when it starts and restores it when it quits (`set title`). Without these xterm ignores
+  // that, and the title still names the file: auto-detect stayed paused after `nvim hw7.tex`.
+  windowOptions: { pushTitle: true, popTitle: true },
 });
 const statusBar = document.getElementById('status');
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById('term'));
-// xterm's paste handler sends the text but doesn't preventDefault, so WebKit also inserts it into xterm's hidden
+// All pastes go through here instead of xterm's own handler, which doesn't clean the text (pasteSafe, clipboard.js).
+// Capture phase on the terminal's element: before xterm's listeners, on that element and on its textarea.
+// xterm's paste handler also doesn't preventDefault, so WebKit would insert the text into xterm's hidden
 // textarea, where it stays. On every rendering update WebKit then finds the word around the caret there (for
 // predictive-text candidates, `Editor::stringForCandidateRequest`): ~1.5s per frame for a 20 KB paste of long
 // unbroken lines, which froze the window.
-term.textarea.addEventListener('paste', (e) => e.preventDefault());
+const pasteText = (text) => term.paste(pasteSafe(text));
+term.element.addEventListener('paste', (e) => {
+  if (e.target.closest('.pdf-view')) return; // a PDF form field
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  pasteText(e.clipboardData?.getData('text/plain') ?? '');
+}, true);
 // GPU renderer: the default DOM renderer rebuilds every row as spans on each scroll step, on the same thread
 // as the math overlays. If the WebGL context is lost (or never created), xterm falls back to the DOM renderer.
 // Loaded from applyConfig: `"renderer": "dom"` keeps the DOM renderer (a stale-rows bug in nvim is suspected
@@ -177,16 +189,12 @@ function setFontSize(px) {
 //   "lineHeight": 1.2, "autoDetectIgnore": ["*.tex", ...], "renderer": "webgl" | "dom" }
 let config = {}; // the parsed config.json, for other modules (automath.js reads autoDetectIgnore)
 function applyConfig(text) {
-  let cfg = {};
-  try {
-    cfg = JSON.parse(text || '{}');
-  } catch (e) {
-    flash(`config.json: ${e.message}`, 5000);
-  }
+  const { cfg, errors } = parseConfig(text);
   config = cfg;
   if (typeof cfg.theme === 'string' && !THEMES[cfg.theme]) {
-    flash(`config.json: unknown theme "${cfg.theme}" (built-in: ${Object.keys(THEMES).join(', ')})`, 5000);
+    errors.push(`config.json: unknown theme "${cfg.theme}" (built-in: ${Object.keys(THEMES).join(', ')})`);
   }
+  if (errors.length) flash(errors.join('  ·  '), 5000 * errors.length);
   applyTheme(typeof cfg.theme === 'string' ? THEMES[cfg.theme] : cfg.theme);
   if (cfg.renderer !== 'dom') useWebgl();
   if (cfg.fontFamily) term.options.fontFamily = cfg.fontFamily;
@@ -210,7 +218,7 @@ const keyBindings = [
 // there's no menu. preventDefault: WebKitGTK would also paste natively, and xterm's paste listener would send it twice.
 if (!isMac) keyBindings.push(
   (e) => modKey(e, 'c') && (e.preventDefault(), term.hasSelection() && invoke('copy', { text: term.getSelection() }), true),
-  (e) => modKey(e, 'v') && (e.preventDefault(), invoke('paste').then((t) => term.paste(t), () => {}), true), // rejects when there's no text
+  (e) => modKey(e, 'v') && (e.preventDefault(), invoke('paste').then(pasteText, () => {}), true), // rejects when there's no text
   (e) => {
     if (e.key !== 'F11') return false;
     e.preventDefault();
@@ -261,13 +269,16 @@ function onPty(data) {
   if (unparsed < UNPARSED_MAX) invoke('ack'); else ackOwed = true;
 }
 // Load the config (theme, font size) and attach the listener before starting the shell, so the shell starts
-// at the final size and the first prompt isn't lost.
+// at the final size and the first prompt isn't lost. The shell starts even if one of the steps before it fails.
+const report = (what) => (e) => { console.error(what, e); flash(`${what}: ${e?.message ?? e}`, 8000); };
 Promise.all([
   invoke('dev').then((d) => { devMode = d; }, () => {}),
-  invoke('config').then(applyConfig, () => applyConfig('')),
+  invoke('config').then(applyConfig, () => applyConfig('')).catch(report('config.json')),
   // this window's shell only (a global `listen` would also get other windows' output)
   window.__TAURI__.webviewWindow.getCurrentWebviewWindow().listen('pty', (e) => { record(e.payload); onPty(e.payload); }),
-]).then(sizeToCells).then(centerLaunchWindow).then(() => invoke('start', { cols: term.cols, rows: term.rows }));
+]).then(sizeToCells).then(centerLaunchWindow).catch(report('window size'))
+  .then(() => invoke('start', { cols: term.cols, rows: term.rows }))
+  .catch((e) => term.write(`\x1b[31mmathterm couldn't start your shell: ${e?.message ?? e}\x1b[0m\r\n`));
 
 // New windows (launch, Cmd-N) open at 80x25 cells like iTerm's default profile; config "columns" / "rows".
 // Grows or shrinks by whole cells from the current size, so fit lands on the target whatever the font.

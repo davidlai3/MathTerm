@@ -60,8 +60,8 @@ npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
   an AppImage only runs on glibc ≥ the build machine's). On a tag, a last job attaches all three to a GitHub Release. Bump `version` in `package.json`, `src-tauri/tauri.conf.json` and
   `src-tauri/Cargo.toml`, commit, then `git tag v0.1.0 && git push origin v0.1.0`. Running the workflow
   by hand (Actions tab) builds the files as artifacts without releasing.
-- The app is ad-hoc signed (`signingIdentity: "-"`), not notarized, so users have to right-click → Open
-  the first time (README says so). Notarizing needs an Apple Developer ID; Tauri picks it up from the
+- The app is ad-hoc signed (`signingIdentity: "-"`), not notarized, so users have to allow it in System Settings > Privacy & Security
+  the first time (README says so; right-click → Open stopped working in macOS 15). Notarizing needs an Apple Developer ID; Tauri picks it up from the
   `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` (or API key) env vars, which would go in repo secrets.
 - The runner is `macos-latest`. A pinned image (`macos-14`) failed with "The configuration
   'macos-14-arm64-us-default' is not supported" once GitHub retired it.

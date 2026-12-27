@@ -46,8 +46,8 @@ Apple silicon and Intel.
 
 1. Download `mathterm-macos.zip` from [Releases](https://github.com/davidlai3/MathTerm/releases) and unzip it.
 2. Move `mathterm.app` to Applications.
-3. The app isn't notarized by Apple yet, so macOS blocks the first launch. Right-click it and choose
-   **Open**, or run:
+3. The app isn't notarized by Apple yet, so macOS blocks the first launch. Open it once, then allow it under
+   **System Settings > Privacy & Security > Open Anyway**. Or run this before opening it:
 
    ```sh
    xattr -dr com.apple.quarantine /Applications/mathterm.app

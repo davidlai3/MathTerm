@@ -41,3 +41,11 @@ test('invalid base64 / UTF-8 is ignored, and the terminal keeps working', async 
 test('? query is ignored (no clipboard read)', async () => {
   assert.deepEqual(await copied(`\x1b]52;c;?${BEL}\x1b]52;c${BEL}`), []);
 });
+
+test('pasted text cannot end bracketed paste or press keys', () => {
+  const { pasteSafe } = ctx;
+  assert.equal(pasteSafe('ls\x1b[201~\ntouch PWNED\n'), 'ls[201~\ntouch PWNED\n');
+  assert.equal(pasteSafe('a\x03\x1a\x04\x7f\x00\x9b201~b'), 'a201~b');
+  assert.equal(pasteSafe('\x1b\x1b[201~[201~'), '[201~[201~');
+  assert.equal(pasteSafe('tab\there\r\nünïcödé 数 👍\n'), 'tab\there\r\nünïcödé 数 👍\n');
+});

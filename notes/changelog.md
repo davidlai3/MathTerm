@@ -2,6 +2,36 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-24: 0.2.1, safety fixes
+User request, from the review in `notes/gap-analysis/`. Each has a test that failed first.
+- **Math could hide text.** `echo "$\phantom{";touch PWNED;"}$"` was drawn with the command invisible, and bash runs it.
+  Math that can show less than its source stays source (`hidesText`): `%`, `\def` and friends, `\phantom` / `\label` /
+  `\rlap` around anything but plain math, colors other than a few named ones, large negative spacing, boxes over text, and anything
+  that would be scaled below 0.3 (`MIN_SCALE`). The list came from trying all KaTeX commands; a test repeats that.
+- **Pasted text could end bracketed paste** (`ESC[201~`) and run the rest. All pastes go through `pasteText` / `pasteSafe`.
+- **Closing a window ran a half-typed command** (portable-pty's writer sends Enter and Ctrl-D when dropped), left programs
+  running, and kept reading their output into memory. The shell now gets a SIGHUP and the reader stops. The pty code moved
+  to `src-tauri/src/pty.rs`, with tests on real shells.
+- **A bad config value could keep the shell from starting**, without a message. `ui/config.js` drops and reports it. A
+  shell that can't start says so in the window.
+- **Floods of math:** formulas over 5000 characters stay source, the KaTeX cache is capped, unclosed `\(` are searched once.
+- Links in math are no longer real anchors, and the window can't navigate away from the app. OSC 8 `mailto:` links and
+  `HTTPS://` open. Auto-detect no longer stays paused after nvim with `set title` quits.
+- An invalid byte followed by a split UTF-8 character garbled that character too.
+
+## 2026-12-24: `\{` and `\}` in nvim's normal mode
+- User report: math looked different in normal and insert mode. nvim conceals the backslash of markdown escapes in normal
+  mode, so `\{1, 2\}` arrived as `{1, 2}` (grouping: the braces vanished) and `\left\{` as `\left{` (invalid: stayed source).
+  Until now thought unfixable (2026-11-12).
+- Restored: after `\left`, `\bigl`... always; for groups holding a list or condition; and any other by color
+  (`markBraces`): with treesitter, grouping braces have the bracket color, concealed ones the math's. The first two also help
+  Claude Code, which strips the same backslash.
+- Verified on recorded nvim 0.12 screens with the user's config: 5 of 12 formulas were wrong and 3 missing in normal mode, now
+  pixel-identical to insert mode (WebKit, `ui/` with a stubbed bridge).
+- Left: `\,` `\;` `\|` `\%` are concealed too and have nothing to tell them by. `conceallevel=0` avoids all of it.
+
+**v0.2.0 released 2026-12-23** (commit `338fcc5`): everything below.
+
 ## 2026-12-18: Linux support
 - User request: port to Linux, following [cross-platform.md](cross-platform.md) phases 0–2. macOS deps and AppKit code
   (shot hooks, Fn-F, press-and-hold) are gated to macOS; `open_url` uses `xdg-open`; `copy` and a new `paste` go

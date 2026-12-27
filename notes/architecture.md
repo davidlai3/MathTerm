@@ -2,10 +2,12 @@
 
 | File | Role |
 |---|---|
-| `src-tauri/src/main.rs` | Tauri backend. `start` spawns the login shell in a pty (`portable-pty`) and streams its output to the window as `pty` events, one at a time with flow control (`Out`: the frontend's `onPty` acks each, reads meanwhile are merged, and past 128 KB the reader stops reading; UTF-8 split across reads is carried over). `write` / `resize` commands go the other way (`write` queues to a per-pty writer thread, so a full pty input queue never blocks the main thread). `open_window` creates every window (launch and Cmd-N) from `tauri.conf.json`'s window settings, with WebKit's 60fps cap off so drawing follows a 120Hz display. Sets `MATHTERM=1` and puts the bundled `bin/` (resources: `mathterm-pdf`) first on `PATH`. Shell: `$SHELL -l`, fallback `/bin/zsh` (macOS) / `/bin/sh` (Linux). `copy` / `paste` use `tauri-plugin-clipboard-manager`. AppKit code (shot hook, Fn-F, press-and-hold) is `cfg(target_os = "macos")`. |
+| `src-tauri/src/main.rs` | Tauri backend. `start` spawns the login shell (`pty.rs`) and streams its output to the window as `pty` events; `write` / `resize` commands go the other way. `open_window` creates every window (launch and Cmd-N) from `tauri.conf.json`'s window settings, with WebKit's 60fps cap off so drawing follows a 120Hz display. Sets `MATHTERM=1` and puts the bundled `bin/` (resources: `mathterm-pdf`) first on `PATH`. Shell: `$SHELL -l`, fallback `/bin/zsh` (macOS) / `/bin/sh` (Linux). `copy` / `paste` use `tauri-plugin-clipboard-manager`. AppKit code (shot hook, Fn-F, press-and-hold) is `cfg(target_os = "macos")`. |
+| `src-tauri/src/pty.rs` | `Pty`: a shell in a pty (`portable-pty`). Output goes to a callback one chunk at a time with flow control (`Out`: the frontend's `onPty` acks each, reads meanwhile are merged, and past 128 KB the reader stops reading; UTF-8 split across reads is carried over). Input is queued to a writer thread, so a full pty input queue never blocks the main thread. Dropping it (window closed) sends the shell a SIGHUP. Doesn't use portable-pty's `take_writer`: that one types Enter and Ctrl-D when dropped. |
 | `src-tauri/tauri.conf.json` | Window, CSP, and `frontendDist = ui/`. |
 | `ui/renderer.js` | xterm.js terminal (WebGL renderer, DOM fallback on context loss): config, themes, zoom, find, keybindings, OSC 8 links (Cmd-click opens via `open_url` (`open` / `xdg-open`), which only accepts `https://`, `http://` and `mailto:`), and the KaTeX measuring helpers auto-detect uses (`inkBox`, `fitInk`). Talks to Rust via `window.__TAURI__` (`withGlobalTauri`). |
-| `ui/clipboard.js` | OSC 52 clipboard writes (nvim, tmux `set-clipboard on`, ssh) to the Rust `copy` command (clipboard plugin; OSC 52 `p` also goes to the clipboard, not the primary selection). Reads (`?`) are ignored. |
+| `ui/config.js` | `parseConfig`: config.json to its usable values plus a message for each bad one. |
+| `ui/clipboard.js` | `pasteSafe` (control characters out of pasted text; every paste goes through `pasteText` in renderer.js). OSC 52 clipboard writes (nvim, tmux `set-clipboard on`, ssh) to the Rust `copy` command (clipboard plugin; OSC 52 `p` also goes to the clipboard, not the primary selection). Reads (`?`) are ignored. |
 | `ui/themes.js` | Built-in color schemes (`default`, `catppuccin-mocha`) in xterm ITheme form. |
 | `ui/automath.js` | Auto-detect mode: scans the viewport for LaTeX in any program's output and overlays typeset math on the source cells. Toggle with Cmd-Shift-M. |
 | `ui/links.js` | Plain-URL links: a link provider that joins a URL across row breaks, xterm's soft wraps and, per pane (`paneRanges`), rows reaching the pane's edge (tmux and editors wrap with cursor moves). Uses auto-detect's `rowCells`, so loads after `automath.js`. |
@@ -22,7 +24,7 @@ listener, so the first prompt isn't lost.
 ## Config, themes, zoom
 
 - `~/.config/mathterm/config.json` (or `$MATHTERM_CONFIG`), read by the Rust `config` command at startup and
-  parsed in the frontend, so a broken file shows an error in the status bar instead of failing:
+  parsed in the frontend, so a broken file or a bad value (`ui/config.js`) shows an error in the status bar instead of failing:
   `{ "theme": "catppuccin-mocha" | { ...ITheme }, "fontSize": 14, "fontFamily": "Menlo, 'DejaVu Sans Mono', monospace",
   "lineHeight": 1.2, "columns": 80, "rows": 25, "autoDetectIgnore": ["*.tex", "*.sty", "*.cls"], "renderer": "webgl" | "dom", "scrollSensitivity": 1 }`.
   A custom theme object is merged over `default`, so a partial one works.

@@ -24,3 +24,9 @@ function initOsc52(term, copy) {
     return true;
   });
 }
+
+// Text from the clipboard as it may go to the shell: no control characters but tab and line breaks. An ESC[201~ in it
+// would end bracketed paste, and the shell would run the rest as if typed (xterm 6.0 doesn't filter it).
+function pasteSafe(text) {
+  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
+}

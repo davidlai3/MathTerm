@@ -19,11 +19,14 @@ const backLayer = addLayer();
 const autoLayer = addLayer();
 let autoEls = new Map(); // key (everything but position) -> [{ el, back, top, x0 }] currently shown
 const htmlCache = new Map(); // `${display}|${tex}` -> KaTeX HTML, or null if it doesn't parse
+const HTML_CACHE_MAX = 2000;
+const MAX_TEX = 5000; // characters: a full 30-row block fits
 
 // No space just inside $, closing $ not followed by a digit (so "$5 and $10" is text).
 // Nor is a closing $ that starts a shell variable: `${a}${b}`, or one after punctuation (`$HOME/$USER`, `"$a"."$b"`).
 // No `│` inside a match, so math can't span an editor's vertical split.
-const INLINE_RX = /\$\$([^$│]+?)\$\$|(?<![\\$])\$(?=[^\s$])([^$│]+?)(?<=\S)\$(?!\$|\d|\{)(?!(?<=[/:;,.=@"'-]\$)[A-Za-z_(])|\\\((.+?)\\\)|\\\[(.+?)\\\]/g;
+// No second \( or \[ inside either: a row of openers would otherwise each be searched to the end of the text.
+const INLINE_RX = /\$\$([^$│]+?)\$\$|(?<![\\$])\$(?=[^\s$])([^$│]+?)(?<=\S)\$(?!\$|\d|\{)(?!(?<=[/:;,.=@"'-]\$)[A-Za-z_(])|\\\(((?:(?!(?<!\\)\\\().)+?)\\\)|\\\[((?:(?!(?<!\\)\\\[).)+?)\\\]/g;
 // A row starting with a block delimiter, optionally after an editor's line number: "  12 $$"
 const BLOCK_OPEN = /^(\s*(?:\d+\s+)?)(\$\$|\\\[)(.*)$/;
 const MAX_BLOCK_ROWS = 30;
@@ -196,31 +199,69 @@ function rowCells(line, xa = 0, xb = term.cols) {
   return { text, col, wid };
 }
 
+// The index after the group whose `{` is at i, or -1 if it isn't closed.
+function groupEnd(tex, i) {
+  let depth = 1;
+  for (i++; i < tex.length && depth; i++) {
+    if (tex[i] === '\\') i++;
+    else if (tex[i] === '{') depth++;
+    else if (tex[i] === '}') depth--;
+  }
+  return depth ? -1 : i;
+}
+
+// Whether math would show less than its source says. What's on screen has to be readable: in
+// `echo "$\phantom{";rm x;"}$"` the shell sees a command that the typeset version leaves blank. Such math stays source.
+// The list comes from trying every KaTeX command (the test does it again); harmless uses (`\phantom{-}`) still render.
+const HIDING = /(?<!\\)(?:\\\\)*%|\\[a-zA-Z]*@|\\(?:[gex]?def|let|futurelet|global|long|(?:re)?newcommand|providecommand|mathchoice|TextOrMath|message|errmessage|show|f?colorbox)(?![a-zA-Z])/;
+const LINK = /\\(?:href|url)\s*\{(?:https?:\/\/|mailto:)[^\s{}\\"'`;$|<>]*\}/g;
+const COLORS = 'red|blue|green|orange|purple|cyan|magenta|teal|gray|brown|pink|violet|lime|olive|yellow'; // not black, white
+const BAD_COLOR = new RegExp(`\\\\(?:text)?color(?![a-zA-Z])(?!\\s*\\{(?:${COLORS})\\})`);
+const BACKWARDS = /\\!|\\neg(?:thin|med|thick)space|\\(?:[mh]?skip|m?kern|[mh]space\*?|\\\*?\s*\[)\s*\{?\s*-/g;
+const BACKWARDS_FAR = /\\(?:[mh]?skip|m?kern|[mh]space\*?|\\\*?\s*\[)\s*\{?\s*-(?!\s*\d?(?:\.\d*)?\s*(?:mu|pt))/; // 10 or more, or in em, cm...
+function hidesText(source) {
+  const tex = source.replace(LINK, '{}'); // a URL may contain %
+  if (HIDING.test(tex) || /\\href(?![a-zA-Z])/.test(tex) || BAD_COLOR.test(tex) || BACKWARDS_FAR.test(tex)) return true;
+  if (/\\label\s*(?!\{[\w:.-]*\})/.test(tex) || /\\smash\s*\[(?![tb]{1,2}\])/.test(tex)) return true;
+  // Text printed over other text, or a box over it
+  const back = tex.match(BACKWARDS)?.length ?? 0, lap = /\\(?:math)?[rlc]lap(?![a-zA-Z])/.test(tex);
+  if (back > 30 || ((back || lap) && /\\rule(?![a-zA-Z])/.test(tex))) return true;
+  for (const m of tex.matchAll(/\\(?:[hv]?phantom|(?:math)?[rlc]lap)\s*(?=\{)/g)) {
+    const i = m.index + m[0].length, arg = tex.slice(i, groupEnd(tex, i));
+    if (!/^[\w\s\\{}^+\-=.,()[\]/]*$/.test(arg) || /[a-zA-Z]{3}/.test(arg.replace(/\\[a-zA-Z]+/g, ''))) return true;
+  }
+  return false;
+}
+
 function katexHtml(tex, display) {
   const key = `${display}|${tex}`;
-  if (!htmlCache.has(key)) {
-    // \label prints nothing (KaTeX doesn't know it). Links are only styled: overlays don't take clicks. KaTeX
-    // prints other untrusted commands (\includegraphics) as red source, so those throw instead.
-    const render = (t) => katex.renderToString(t, { displayMode: display, throwOnError: true,
-      macros: { '\\label': '\\@secondoftwo{#1}{}' },
-      trust: ({ command }) => { if (/^\\(href|url)$/.test(command)) return true; throw new Error(command); } });
+  let html = htmlCache.get(key);
+  if (html !== undefined) return html;
+  // \label prints nothing (KaTeX doesn't know it). Links are only styled, without the <a> (or MathML's href): one could take the
+  // window to another page. KaTeX prints other untrusted commands (\includegraphics) as red source, so those throw instead.
+  const render = (t) => katex.renderToString(t, { displayMode: display, throwOnError: true, maxSize: 20,
+    macros: { '\\label': '\\@secondoftwo{#1}{}' },
+    trust: ({ command }) => { if (/^\\(href|url)$/.test(command)) return true; throw new Error(command); },
+  }).replace(/<a [^>]*>/g, '<span>').replace(/<\/a>/g, '</span>').replace(/ href="[^"]*"/g, '');
+  html = null; // not valid LaTeX: leave the text alone
+  if (tex.length <= MAX_TEX && !hidesText(tex)) {
     try {
-      htmlCache.set(key, render(tex));
+      html = render(tex);
     } catch {
       // Markdown renderers (Claude Code's) print a `\\` row break as `\`, so a matrix arrives as `0.4\0.2`.
       // `\<digit>` is never valid LaTeX: retry with those as `\\`. Rows starting with a letter can't be told apart.
       try {
-        htmlCache.set(key, /\\\d/.test(tex) ? render(tex.replace(/\\(?=\d)/g, '\\\\')) : null);
-      } catch {
-        htmlCache.set(key, null); // not valid LaTeX: leave the text alone
-      }
+        if (/\\\d/.test(tex)) html = render(tex.replace(/\\(?=\d)/g, '\\\\'));
+      } catch { /* stays null */ }
     }
   }
-  return htmlCache.get(key);
+  if (htmlCache.size >= HTML_CACHE_MAX) htmlCache.clear();
+  htmlCache.set(key, html);
+  return html;
 }
 
 // Markdown escapes get eaten before the math reaches the screen: Claude Code's renderer unescapes them, and
-// nvim conceals them in normal mode (`\\` shows as `\`, `\{` as `{`). Two are repairable:
+// nvim conceals them in normal mode (`\\` shows as `\`, `\{` as `{`). Repairable:
 // - `\!` -> `!`: so `\sin\!\left(` arrives as `\sin!\left(`. A `!` right after a command name (or big-O:
 //   `O\!\left(`) is never a factorial in practice, so put the backslash back.
 // - `\\` -> `\` inside matrix-like environments: a lone `\` before whitespace there is a row break, not a
@@ -229,22 +270,96 @@ function katexHtml(tex, display) {
 //   both underscores. `\underbrace` takes one argument, so a group right after it is its label.
 // - `\,` -> `,` next to `\times` / `\cdot` (`\text{mass}\,\times\,\text{acceleration}`): a literal comma
 //   beside a binary operator isn't real math.
-// The others (`\,` elsewhere, `\{` outside environments) can't be told apart from real text.
+// - `\{` -> `{`: after `\left`, `\bigl`... a bare brace isn't valid (`escapeDelims`). Elsewhere a group that isn't an
+//   argument and holds a list or a condition (`{1, \ldots, m}`, `{x : x > 0}`) is a set (`escapeSets`). Others
+//   (`{x_n}`) only by their color, see markBraces.
+// The others (`\,` elsewhere, `\;`, `\|`) can't be told apart from real text.
 const ROWS_ENV = /\\begin\{((?:[pbBvV]?|small)matrix|cases|aligned|alignedat|align\*?|array|gathered|gather\*?|split|eqnarray\*?)\}([\s\S]*?)\\end\{\1\}/g;
 function underbraceLabels(tex) {
   const at = [];
   for (const m of tex.matchAll(/\\underbrace\s*\{/g)) {
-    let i = m.index + m[0].length, depth = 1;
-    for (; i < tex.length && depth; i++) {
-      if (tex[i] === '\\') i++;
-      else if (tex[i] === '{') depth++;
-      else if (tex[i] === '}') depth--;
-    }
-    if (!depth && tex[i] === '{') at.push(i);
+    const i = groupEnd(tex, m.index + m[0].length - 1);
+    if (i > 0 && tex[i] === '{') at.push(i);
   }
   for (const i of at.reverse()) tex = `${tex.slice(0, i)}_${tex.slice(i)}`;
   return tex;
 }
+const escapeDelims = (tex) => tex.replace(/(\\(?:left|right|middle)\s*)([{}])/g, '$1\\$2')
+  .replace(/(\\[bB]igg?[lrm]?\s*)(\{(?!\s*(?:\\[a-zA-Z]+|\\?[^\s{}])\s*\})|\})/g, '$1\\$2'); // `\big{(}` is valid
+
+// Whether the `{` at i belongs to something: a script, a command's argument, or a further argument after `}` or `]`.
+// Commands that stand alone (`\in {..}`) don't take one: KaTeX renders those by themselves.
+function isArgument(tex, i) {
+  const m = /([\^_}\]])$|([\^_]|\\[a-zA-Z]+\*?)\s+$|(\\[a-zA-Z]+\*?)$/.exec(tex.slice(Math.max(0, i - 24), i));
+  const cmd = m && (m[2] ?? m[3]);
+  return !!m && !(cmd?.length > 1 && katexHtml(cmd, false));
+}
+// A group (its text, inner groups as `.`) that LaTeX's grouping has no use for, but a set does: `a, b`, `x : ..`, `x | ..`,
+// `x \in ..`. Not old-style commands that act on the rest of their group (`{\bf ..}`, `{n \choose k}`).
+function isSet(body) {
+  if (/\\(?:over|atop|above|choose|brace|brack|rm|bf|it|sf|tt|cal|color|\w*style|\w*size|tiny|small|large|Large|huge|Huge)(?![a-zA-Z])/.test(body)) return false;
+  let flat = '', depth = 0; // without what's in parentheses
+  for (const ch of body) {
+    if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    if (!depth) flat += ch;
+    if (ch === '(' || ch === '[') depth++;
+  }
+  return [/,/, /:/, /\||\\mid(?![a-zA-Z])/, /\\in(?![a-zA-Z])/].some((rx) => {
+    const parts = flat.split(rx);
+    return parts.length > 1 && (rx.source === ',' || parts.length === 2) && parts.every((p) => p.trim());
+  });
+}
+// One pass: this runs on every formula in every scan.
+function escapeSets(tex) {
+  const open = [{ body: '' }], at = [];
+  for (let i = 0; i < tex.length; i++) {
+    const top = open[open.length - 1];
+    if (tex[i] === '\\') top.body += tex.slice(i, ++i + 1);
+    else if (tex[i] === '{') open.push({ i, body: '' });
+    else if (tex[i] !== '}') top.body += tex[i];
+    else if (open.length > 1) {
+      open.pop();
+      open[open.length - 1].body += '.';
+      if (isSet(top.body) && !isArgument(tex, top.i)) at.push(top.i, i);
+    }
+  }
+  at.sort((p, q) => p - q);
+  return at.map((i, k) => `${tex.slice(at[k - 1] ?? 0, i)}\\`).join('') + tex.slice(at.at(-1) ?? 0);
+}
+
+// Braces whose backslash an editor conceals, by color: a highlighter that gives grouping braces a color of their own
+// (`x_{n}`: the brace differs from what's in it) leaves an escaped one in the math's. Those are replaced by
+// OPEN / CLOSE, one character for one so columns still line up; unstrip makes them `\{` and `\}`, `unmark` plain again.
+// fgAt(row, i): the color of character i of a row.
+const OPEN = '\ue0f0', CLOSE = '\ue0f1';
+const unmark = (s) => s.replaceAll(OPEN, '{').replaceAll(CLOSE, '}');
+function markBraces(rows, fgAt) {
+  const grouping = new Set(), pairs = [];
+  let open = [];
+  rows.forEach((r, y) => {
+    if (!r.text.slice(NUM_GUTTER.exec(r.text)?.[0].length ?? 0).trim()) open = []; // a formula has no blank rows
+    for (let i = 0; i < r.text.length; i++) {
+      const ch = r.text[i];
+      if (ch === '\\' && /[{}\\]/.test(r.text[i + 1])) i++;
+      else if (ch === '{') {
+        const arg = isArgument(r.text, i), fg = fgAt(y, i);
+        if (arg && i + 1 < r.text.length && fgAt(y, i + 1) !== fg) grouping.add(fg);
+        open.push({ y, i, arg, fg });
+      } else if (ch === '}' && open.length) {
+        const o = open.pop();
+        if (!o.arg) pairs.push([o, { y, i, fg: fgAt(y, i) }]);
+      }
+    }
+  });
+  if (!grouping.size) return;
+  const set = ({ y, i }, ch) => { rows[y].text = rows[y].text.slice(0, i) + ch + rows[y].text.slice(i + 1); };
+  for (const [a, z] of pairs) {
+    if (grouping.has(a.fg) || grouping.has(z.fg)) continue;
+    set(a, OPEN);
+    set(z, CLOSE);
+  }
+}
+
 // LaTeX whose start is missing: opens the environments and \left's that it closes.
 function reopen(tex) {
   const open = [];
@@ -256,7 +371,7 @@ function reopen(tex) {
   }
   return head + tex;
 }
-const unstrip = (tex) => underbraceLabels(tex
+const unstrip = (tex) => underbraceLabels(escapeSets(escapeDelims(tex.replaceAll(OPEN, '\\{').replaceAll(CLOSE, '\\}')))
   .replace(/(\\[a-zA-Z]+|\bO)!/g, '$1\\!')
   .replace(/(?<!\\),(?=\\(?:times|cdot)(?![a-zA-Z]))|(?<=\\(?:times|cdot)),/g, '\\,')
   .replace(ROWS_ENV, (m, env, body) => m.replace(body, () => body.replace(/(?<!\\)\\(?=\s|$)/g, '\\\\'))));
@@ -325,6 +440,9 @@ function findIn(xa, xb, lo, hi, ya, cursorRow) {
   for (let y = 0; y < hi - lo; y++) {
     const line = b.getLine(lo + y);
     rows.push(line ? rowCells(line, xa, xb) : { text: '', col: [], wid: [] });
+  }
+  if (rows.some((r) => r.text.includes('$') || r.text.includes('\\'))) {
+    markBraces(rows, (y, i) => { const c = b.getLine(lo + y).getCell(rows[y].col[i]); return cellColor(c, true); });
   }
   // Is row y the continuation of row y-1? Across the full width xterm knows (soft wrap). Inside a pane, tmux
   // and nvim break long lines with plain cursor moves, so a row whose text reaches the pane's last column is
@@ -571,7 +689,7 @@ function findIn(xa, xb, lo, hi, ya, cursorRow) {
       for (let i = a; i < z; i++) {
         if (drop.has(i)) continue;
         const c = b.getLine(lo + gRow[i])?.getCell(gCol[i]);
-        if (c) pushRun(runs, cellStyle(c), gText[i]);
+        if (c) pushRun(runs, cellStyle(c), unmark(gText[i]));
       }
       if (runs.length) segs.push({ runs });
     };
@@ -723,7 +841,9 @@ function inkRoom({ up, span, overflow, rows = 1 }, ch) {
 const compact = (tex) => tex.replace(/\\d(frac|binom)(?![a-zA-Z])/g, '\\$1').replace(/\\displaystyle(?![a-zA-Z])/g, '');
 
 // Renders `tex` into `inner` and fits it (see fitInk). Returns the width. Inline math that would have to shrink gives
-// up its display-size fractions first: one \dfrac made the whole formula ~60% size.
+// up its display-size fractions first: one \dfrac made the whole formula ~60% size. Returns null if it still ends up
+// unreadably small (many rows, or `\raisebox{20em}` around something): the caller leaves the source.
+const MIN_SCALE = 0.3;
 function drawMath(inner, { tex, display }, ...room) {
   inner.innerHTML = katexHtml(tex, display);
   let fit = fitInk(inner, ...room);
@@ -732,7 +852,7 @@ function drawMath(inner, { tex, display }, ...room) {
     inner.innerHTML = katexHtml(small, display);
     fit = fitInk(inner, ...room);
   }
-  return fit.width;
+  return fit.scale < MIN_SCALE ? null : fit.width;
 }
 
 // A joined row (see joinRows): math and text laid out left to right, each part right after the previous.
@@ -757,6 +877,7 @@ function makeJoined(item, cw, ch) {
       inner.style.color = p.fg;
       const [top, bottom] = inkRoom(p, ch); // grown math may extend past the 1-row box
       const w = drawMath(inner, p, p.cols * cw, top, bottom, tm.base);
+      if (w === null) { el.remove(); return null; }
       if (p.bg !== item.bg) {
         const back = document.createElement('div');
         Object.assign(back.style, { left: `${x}px`, top: 0, width: `${w}px`, height: '100%', background: p.bg });
@@ -814,7 +935,9 @@ function makeReflow(item, cw, ch) {
   autoLayer.appendChild(el);
   for (const [inner, sg] of boxes) {
     const [top, bottom] = inkRoom({ span: 1, overflow: INLINE_OVERFLOW }, ch);
-    inner.parentNode.style.width = `${drawMath(inner, sg, w, top - tm.shift, bottom - tm.shift, tm.base - tm.shift)}px`;
+    const width = drawMath(inner, sg, w, top - tm.shift, bottom - tm.shift, tm.base - tm.shift);
+    if (width === null) { el.remove(); return null; }
+    inner.parentNode.style.width = `${width}px`;
   }
   if (flow.getBoundingClientRect().height > h + 0.5) { el.remove(); return null; }
   return el;
@@ -841,6 +964,7 @@ function makeOverlay(item, cw, ch) {
   // On a row with text the math lines up with that text's baseline; on rows of its own it's centered in them.
   const onRow = item.rows === 1 && !item.centered;
   const w = drawMath(inner, item, W - pad, top, bottom, onRow ? up * ch + textMetrics(cw, ch).base : null);
+  if (w === null) { el.remove(); return null; }
   const block = item.display && item.rows > 1 && !item.wrapped;
   if (item.centered || block) inner.style.left = `${(W - w) / 2}px`;
   return el;

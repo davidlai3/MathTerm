@@ -1,5 +1,8 @@
 # Plans / known issues
 
+What a general-purpose terminal still needs, with a roadmap: [gap-analysis/README.md](gap-analysis/README.md) (2026-12-24).
+Its "0.2.1" list is done.
+
 Roughly in priority order:
 
 ## Terminal basics
@@ -57,8 +60,8 @@ The mode exists (see [auto-detect.md](auto-detect.md)). Still to do:
   `\frac12 s(s-1)\,\pi^{-s/2}` arrives as `...(s-1),\pi...` (rendered as a literal "!" and ","). This answers the
   open question about Claude Code: text-mode `$..$` and `$$..$$` survive, but punctuation escapes don't.
   `\cmd!` is now restored to `\cmd\!`. `\underbrace{a}{b}` (its `_` eaten as `_italic_`) gets its `_` back, and `,` beside
-  `\times`/`\cdot` becomes `\,`. `\,` `\{` `\\` are left alone (`,\alpha` and `{x}` are often meant
-  literally). Worth asking whether Claude Code can be told not to unescape inside math.
+  `\times`/`\cdot` becomes `\,`. `\{` is restored after `\left` etc. and around lists and conditions, and by color in
+  editors. `\,`, a lone `{x}` and `\|` are left alone (often meant literally). Worth asking whether Claude Code can be told not to unescape inside math.
 - **Gaps after inline math: fixed by joined rows, and by reflow on soft-wrapped lines** (see [changelog.md](changelog.md)).
 - **Claude Code, partly verified** (user screenshot): one-line `$$..$$` display math survives its markdown
   rendering with backslashes and `_` intact. Still unchecked: inline `$..$` and `\(..\)`. In that sample the

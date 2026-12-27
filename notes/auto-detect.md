@@ -49,6 +49,11 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
 - Skipped: the cursor row, and any block containing it (so you can edit the source); rows inside ``` fences; matches inside `inline code` (odd backtick count before them);
   cells marked `raw`; anything KaTeX fails to parse (after one retry with `\<digit>` as `\\<digit>`: markdown
   renderers like Claude Code's print a matrix's `\\` row break as `\`); matches crossing `│` (editor splits).
+- **Nothing hidden:** math that could show less than its source says stays source (`hidesText`, `MIN_SCALE`), since commands
+  and diffs are read on screen before they're approved. When upgrading KaTeX, the test that tries all its commands
+  says whether a new one hides its arguments.
+- **Lost backslashes** (`unstrip`, `markBraces`): markdown escapes that Claude Code strips and nvim conceals are put back where
+  the LaTeX, or for `\{` the brace's color, shows they were there.
 - **Ignore list** (`autoDetectIgnore`, default `*.tex`, `*.sty`, `*.cls`): detection pauses while the
   foreground program's command line, or the window title, has an argument whose basename matches a glob.
   The terminal can't see which file an editor has open, so it asks: the Rust `foreground` command gets the
