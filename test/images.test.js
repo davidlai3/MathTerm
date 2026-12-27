@@ -161,6 +161,50 @@ test('not markers: a bad id, a row past the last, no size', async () => {
   assert.deepEqual(await p.runs(), []);
 });
 
+// ---- cursor animations (smear-cursor.nvim) ----
+// They draw block characters over the markers for some frames; the image must not blink.
+const rows = (n, from = 0, x = 0) => Array.from({ length: n }, (_, i) => at(from + i, x, mark(ID, i + 1, n, 50))).join('');
+
+test('a smear down the first column, over every row of an image, does not hide it', async () => {
+  const p = await page();
+  await p.write(rows(4, 1) + ['▄', '█', '🮂', '\x1b[7m▃\x1b[0m'].map((c, i) => at(1 + i, 0, c)).join(''));
+  assert.deepEqual(await p.runs(), [{ id: ID, x: 0, y: 1, row: 0, n: 4, rows: 4, cols: 50, clip: 50 }]);
+});
+
+test('a smear over the id and the numbers: the other rows tell what was there', async () => {
+  const p = await page();
+  await p.write(rows(5, 1) + at(1, 18, '▟█') + at(2, 14, '𜵅▛') + at(4, 9, '▐▘') + at(5, 40, '██'));
+  assert.deepEqual((await p.runs()).map((r) => [r.y, r.row, r.n]), [[1, 0, 5]]);
+});
+
+test('a smear cell can be a blank with a background of its own', async () => {
+  const p = await page();
+  await p.write(rows(3) + at(0, 0, '\x1b[48;5;200m \x1b[0m') + at(1, 30, '\x1b[48;5;200m \x1b[0m'));
+  assert.deepEqual((await p.runs()).map((r) => [r.y, r.n]), [[0, 3]]);
+});
+
+test('a box drawn with block characters is no smear: it hides its rows', async () => {
+  const p = await page();
+  await p.write(rows(5) + at(1, 30, '▛▀▀▀▀▜') + at(2, 30, '▌    ▐') + at(3, 30, '▌ hi ▐'));
+  assert.deepEqual((await p.runs()).map((r) => [r.y, r.n]).filter(([y, n]) => y <= 2 && y + n > 2), []);
+  assert.deepEqual((await p.runs()).map((r) => [r.y, r.n]).filter(([y, n]) => y <= 3 && y + n > 3), []);
+});
+
+test('the image keeps its background under a smear', async () => {
+  const p = await page();
+  p.files[ID] = { mtime: 1, w: 400, h: 40 };
+  await p.write(rows(2));
+  p.run('placeImages()');
+  await p.settle();
+  const background = () => p.run('imageLayer').children[0].style.background;
+  const before = background();
+  await p.write(at(0, 0, '\x1b[48;5;200m▃\x1b[0m'));
+  p.run('placeImages()');
+  assert.equal(p.drawn().length, 1);
+  assert.equal(background(), before);
+});
+
+// ---- drawing ----
 test('an image is drawn once loaded: placed, clipped and offset in cells', async () => {
   const p = await page();
   p.files[ID] = { mtime: 1, w: 320, h: 60 };
@@ -504,6 +548,16 @@ test('script: registers the file and prints its markers', () => {
   assert.equal(fs.readFileSync(path.join(r.reg, r.ids[0]), 'utf8'), `${r.file}\n`);
   assert.equal(fs.statSync(r.reg).mode & 0o777, 0o700);
   assert.equal(r.stdout, `[mt-img ${r.ids[0]} 1/2x4]\n[mt-img ${r.ids[0]} 2/2x4]\n`);
+});
+
+test('script: --center puts the image in the middle of the terminal', async () => {
+  const r = mathtermImg(['--center', "it's a plot.png"], '400x100');
+  assert.equal(r.status, 0, r.stderr);
+  const p = await page({ cols: 80, rows: 24 });
+  await p.write(r.stdout.replaceAll('\n', '\r\n'));
+  assert.deepEqual((await p.runs()).map((i) => [i.x, i.n, i.cols]), [[15, 5, 50]]);
+  // wider than the terminal: nothing to center
+  assert.match(mathtermImg(['--center', "it's a plot.png"], '4000x100').stdout, /^\[mt-img/);
 });
 
 test('script: a relative path is registered as an absolute one', () => {

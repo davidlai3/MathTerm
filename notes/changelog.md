@@ -2,6 +2,18 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-27: images don't flicker under smear-cursor.nvim, and can be centered
+- User report: moving the cursor past an image flickered it. smear-cursor draws its trail as block characters in 1x1
+  floating windows, over the markers (mostly the `[` in the first column), and a row with a damaged marker isn't drawn. Now
+  block characters, and single cells with a background of their own, count as unreadable instead of as something over the
+  image (`imageRow`); if they hit the id or the numbers, the rows next to it tell what those were. The trail passes behind
+  the image. Smeared cells in two separate places are a box's sides, and still hide the row.
+- User request: centering, per image: `![tree|center](tree.png)` in a note, `mathterm-img --center` in the shell. The
+  markers are indented, so nothing changes in how images are found or drawn. In the alt text because other viewers ignore it
+  there (`{.center}` after the link shows up as text on GitHub).
+- Verified by replaying recorded nvim 0.12 output with the real plugin through `findImageRuns`: frames with missing rows went
+  from 88 of 299 to 0, and from 88 of 308 to 0 with the user's config in tmux. Not yet looked at in the app.
+
 ## 2026-12-27: images
 User request: see the images in markdown notes while editing them in nvim, in tmux, as native to mathterm as possible (no
 plugin). Design: `docs/superpowers/specs/2026-12-27-images-design.md`.

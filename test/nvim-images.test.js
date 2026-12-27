@@ -137,6 +137,48 @@ test('the number column is not room for the image', { skip }, async () => {
   assert.equal(boxOf((await n.rows())[0]), '8x90');
 });
 
+const indentOf = (row) => {
+  const indents = new Set(row.rows.map((r) => r.search(/\S/)));
+  assert.equal(indents.size, 1);
+  return [...indents][0];
+};
+
+test('|center in the alt text centers that image only', { skip }, async () => {
+  const n = await nvim(['![a|center](a.png)', '![a](a.png)', '![|Center ](a.png "title")', '![center](a.png)', '![a|centered](a.png)'].join('\n'));
+  assert.deepEqual(await n.paths(), [n.at('notes/a.png')]);
+  await n.call({ known: { [n.at('notes/a.png')]: { id: ID, w: 400, h: 40 } } });
+  assert.deepEqual((await n.rows()).map((r) => [r.line, indentOf(r)]), [[1, 25], [2, 0], [3, 25], [4, 0], [5, 0]]);
+});
+
+test('an image moves when |center is added or taken out', { skip }, async () => {
+  const n = await nvim('![a](a.png)\n');
+  const indent = async (line) => {
+    await n.lua(`vim.api.nvim_buf_set_lines(0, 0, 1, false, { "${line}" }); return 1`);
+    await n.call({ known: { [n.at('notes/a.png')]: { id: ID, w: 400, h: 200 } } });
+    const rows = await n.rows();
+    assert.equal(rows.length, 1);
+    return indentOf(rows[0]);
+  };
+  assert.equal(await indent('![a](a.png)'), 0);
+  assert.equal(await indent('![a|center](a.png)'), 25);
+  assert.equal(await indent('![a](a.png)'), 0);
+});
+
+test('centered in the text area, with room for the marker', { skip }, async () => {
+  const n = await nvim('![a|center](a.png)\n');
+  const indent = async (w, h) => {
+    await n.call({ known: { [n.at('notes/a.png')]: { id: ID, w, h } } });
+    return indentOf((await n.rows())[0]);
+  };
+  assert.equal(await indent(4000, 200), 0);
+  assert.equal(await indent(8, 20), 49); // narrower than its marker
+  await n.lua('vim.wo.number = true; vim.wo.numberwidth = 10; return 1');
+  assert.equal(await indent(400, 200), 20);
+  // `[mt-img 0123abcd 1/1x1]` is 23 long
+  await n.lua('vim.wo.number = false; vim.cmd("vsplit | enew | wincmd p | vertical resize 30"); return 1');
+  assert.equal(await indent(8, 20), 7);
+});
+
 test('a note in two windows is sized for the narrower one', { skip }, async () => {
   const n = await nvim('![a](a.png)\n');
   await n.lua('vim.cmd("vsplit | vertical resize 30"); return 1');

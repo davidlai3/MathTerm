@@ -3,8 +3,13 @@
 # the image over them. See ui/images.js.
 set -u
 shopt -s extglob
+center=
+if [[ ${1-} == --center ]]; then
+  center=1
+  shift
+fi
 [[ $# -eq 1 && -f $1 && $1 == *.@([pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[sS][vV][gG]) ]] || {
-  echo "usage: mathterm-img FILE (an existing png, jpg, gif, webp or svg)" >&2
+  echo "usage: mathterm-img [--center] FILE (an existing png, jpg, gif, webp or svg)" >&2
   exit 1
 }
 (( $(wc -c < "$1") <= 50 * 1024 * 1024 )) || { echo "mathterm-img: larger than 50 MB: $1" >&2; exit 1; }
@@ -36,10 +41,17 @@ id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 last="[mt-img $id $rows/${rows}x$cols]"
 (( ${#last} <= term_cols )) || { echo "mathterm-img: needs ${#last} columns" >&2; exit 1; }
 
+indent=0
+if [[ $center ]]; then
+  indent=$(( (term_cols - cols) / 2 ))
+  room=$(( term_cols - ${#last} )) # the marker can be longer than the image is wide
+  (( indent > room )) && indent=$room
+fi
+
 dir=$HOME/.cache/mathterm/img
 umask 077 # which images you're viewing is nobody else's business
 mkdir -p "$dir"
 printf '%s\n' "$file" > "$dir/$id"
 for (( row = 1; row <= rows; row++ )); do
-  printf '[mt-img %s %d/%dx%d]\n' "$id" "$row" "$rows" "$cols"
+  printf '%*s[mt-img %s %d/%dx%d]\n' "$indent" '' "$id" "$row" "$rows" "$cols"
 done

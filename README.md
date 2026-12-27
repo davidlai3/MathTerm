@@ -43,7 +43,8 @@ filled in: click a field, type, Esc to get back to the terminal, Cmd-S (Ctrl-Shi
 - **In your notes:** open a markdown file in nvim, and an image link on its own line (`![tree](img/tree.png)`) shows the
   image below it, in tmux too. There's nothing to install or set up in nvim: mathterm asks it over the socket it
   already has, and makes room with virtual lines, so the file isn't touched. The image updates when its file changes.
-- **In the shell:** `mathterm-img plot.png` prints one.
+  End the alt text with `|center` to center that image: `![tree|center](img/tree.png)`.
+- **In the shell:** `mathterm-img plot.png` prints one (`mathterm-img --center plot.png`: in the middle).
 - **Anywhere else** (`cat note.md`): Cmd-click an image link (Ctrl-click on Linux) to see it; Esc or a click closes it.
 
 PNG, JPEG, GIF, WebP and SVG; nvim 0.10 or newer. Local files only: images on the web aren't fetched, and it doesn't work over ssh.

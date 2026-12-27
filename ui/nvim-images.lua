@@ -42,9 +42,10 @@ local function is_utf8(s)
   return (pcall(vim.fn.json_encode, s))
 end
 
--- The absolute path a line's image link names, if the line is nothing but that link.
+-- The absolute path a line's image link names, if the line is nothing but that link, and whether to center the image:
+-- `![alt|center](path)`.
 local function linked(line, dir)
-  local path = line:match('^%s*!%[[^%]]*%](%b())%s*$')
+  local alt, path = line:match('^%s*!%[([^%]]*)%](%b())%s*$')
   path = path and vim.trim(path:sub(2, -2))
   if not path then
     return nil
@@ -62,10 +63,13 @@ local function linked(line, dir)
     local decoded = vim.uri_decode(path)
     as_written = is_utf8(decoded) and absolute(decoded) or as_written
   end
-  return is_utf8(as_written) and as_written or nil
+  if not is_utf8(as_written) then
+    return nil
+  end
+  return as_written, alt:lower():match('|%s*center%s*$') ~= nil
 end
 
--- { { line (from 0), path } } for a buffer, outside fenced code.
+-- { { line (from 0), path, center } } for a buffer, outside fenced code.
 -- ponytail: reads the whole buffer every call; remember it by changedtick if huge notes make that slow.
 local function links(buf)
   local name = vim.api.nvim_buf_get_name(buf)
@@ -83,9 +87,9 @@ local function links(buf)
     elseif ticks and not (ticks:find('`') and rest:find('`')) then -- ```code``` on one line isn't a block
       fence = ticks
     else
-      local path = linked(line, dir)
+      local path, center = linked(line, dir)
       if path then
-        table.insert(found, { line = i - 1, path = path })
+        table.insert(found, { line = i - 1, path = path, center = center })
       end
     end
   end
@@ -93,7 +97,7 @@ local function links(buf)
 end
 
 -- The markers for an image in a text area of `width` x `height` cells; none if there's no room for one.
-local function markers(image, width, height)
+local function markers(image, width, height, center)
   local cw, ch = args.cell[1], args.cell[2]
   local cols = math.min(math.ceil(image.w / cw), width)
   local rows = math.max(1, math.ceil(math.min(image.w, cols * cw) * image.h / image.w / ch))
@@ -104,9 +108,17 @@ local function markers(image, width, height)
   end
   local out = {}
   for row = 1, rows do
-    out[row] = { { ('[mt-img %s %d/%dx%d]'):format(image.id, row, rows, cols), 'MathtermImage' } }
+    out[row] = ('[mt-img %s %d/%dx%d]'):format(image.id, row, rows, cols)
   end
-  return #out[rows][1][1] <= width and out or nil
+  local room = width - #out[rows]
+  if room < 0 then
+    return nil
+  end
+  -- The marker starts where the image does, and can be the longer one.
+  local indent = center and math.min(math.floor((width - cols) / 2), room) or 0
+  return vim.tbl_map(function(marker)
+    return { { (' '):rep(indent) .. marker, 'MathtermImage' } }
+  end, out)
 end
 
 -- Makes the reserved rows in `buf` those of `wanted` (line -> markers), leaving the ones that are right alone.
@@ -114,7 +126,7 @@ local function reserve(buf, wanted)
   local removed = false
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
     local id, line, rows = mark[1], mark[2], mark[4].virt_lines
-    -- the first marker names the image and its size
+    -- the first marker names the image, its size and its place
     if wanted[line] and rows and rows[1][1][1] == wanted[line][1][1][1] then
       wanted[line] = nil
     else
@@ -158,7 +170,7 @@ for buf, size in vim.spairs(buffers) do
         table.insert(paths, link.path)
       end
       local image = args.known[link.path]
-      wanted[link.line] = image and markers(image, size.width, size.height)
+      wanted[link.line] = image and markers(image, size.width, size.height, link.center)
     end
   end
   if mine then

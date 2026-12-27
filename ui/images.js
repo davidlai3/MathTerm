@@ -6,48 +6,95 @@
 // Uses `term`, `invoke`, `config`, `cellSize`, `flash`, `keyBindings`, `links`, `isMac` from renderer.js and `addLayer`, `paneRegions`, `rowCells`, `cellColor`, `moveTo`
 // from automath.js.
 
-const IMG_MARK = /\[mt-img ([0-9a-f]{8}) (\d{1,3})\/(\d{1,3})x(\d{1,4})\]/g;
+// What cursor animations (smear-cursor.nvim) draw over the markers for a few frames: blocks, triangles, braille.
+const SMEAR = /[\u2580-\u259f\u25e2-\u25e5\u2800-\u28ff\u{1cc00}-\u{1ceb3}\u{1fb00}-\u{1fbff}]/u;
+// Smeared cells read as \0 (imageRow). The cursor mostly crosses a marker's first column, so there they may be anywhere.
+const IMG_MARK = /[[\0][m\0][t\0][-\0][i\0][m\0][g\0][ \0]([0-9a-f]{8}) (\d{1,3})\/(\d{1,3})x(\d{1,4})\]/g;
+const imageMark = (id, row, rows, cols) => `[mt-img ${id} ${row + 1}/${rows}x${cols}]`; // row from 0
 
-function sameBackground(line, from, to) {
-  const key = (cell) => (cell ? `${cell.getBgColorMode()} ${cell.getBgColor()} ${cell.isInverse()}` : '');
-  const first = key(line.getCell(from));
-  for (let x = from + 1; x < to; x++) {
-    if (key(line.getCell(x)) !== first) { return false; }
+// A row's text like rowCells, with \0 for each smeared cell, and each column's background. Smeared too: a single cell with a
+// background of its own (a blank one is how a full block may be drawn).
+function imageRow(line, xa, xb) {
+  const { text, col } = rowCells(line, xa, xb), bgs = [];
+  for (let x = xa; x < xb; x++) {
+    const cell = line.getCell(x);
+    bgs[x] = cell ? `${cell.getBgColorMode()} ${cell.getBgColor()} ${cell.isInverse()}` : '';
   }
-  return true;
+  const alone = (x) => (x === xa || bgs[x - 1] !== bgs[x]) && (x === xb - 1 || bgs[x + 1] !== bgs[x]);
+  const row = { text: '', col: [], bgs };
+  for (let i = 0; i < text.length;) {
+    const char = String.fromCodePoint(text.codePointAt(i)), x = col[i];
+    const out = SMEAR.test(char) || alone(x) ? '\0' : char;
+    row.text += out;
+    for (let k = 0; k < out.length; k++) { row.col.push(x); }
+    i += char.length;
+  }
+  return row;
+}
+
+// Whether the box of `cols` columns that starts with the marker at index `i` holds nothing else, on one background: a menu
+// over an image hides those rows, the menu's own blank ones too. A smear may cross it, in one place: blocks in two are a
+// box's sides.
+function boxIsFree({ text, col, bgs }, i, length, cols) {
+  let end = i + length;
+  while (end < text.length && col[end] < col[i] + cols) { end++; }
+  if (/[^ \0]/.test(text.slice(i + length, end)) || /\0[^\0]+\0/.test(text.slice(i, end))) { return false; }
+  const clean = [];
+  for (let k = i; k < end; k++) { if (text[k] !== '\0') { clean.push(bgs[col[k]]); } }
+  return clean.every((bg) => bg === clean[0]);
 }
 
 // Images on screen, as runs of consecutive rows: [{ id, x, y, row, n, rows, cols, clip }] in viewport cells. `row`: the
 // first row of the image that shows (from 0), `n`: how many, `clip`: the columns up to its pane's edge.
-// A row counts only if its marker is whole and the rest of its box is blank and of the same background: a menu over an
-// image hides those rows, the menu's own blank ones too.
 function findImageRuns() {
   const b = term.buffer.active, marked = [];
   for (let y = 0; y < term.rows; y++) {
-    if (b.getLine(b.viewportY + y)?.translateToString(true).includes('[mt-img ')) { marked.push(y); }
+    if (/[0-9a-f]{8} \d+\/\d+x\d/.test(b.getLine(b.viewportY + y)?.translateToString(true) ?? '')) { marked.push(y); }
   }
   if (!marked.length) { return []; } // before paneRegions: this runs on every render
   const runs = [];
   for (const { xa, xb, ya, yb } of paneRegions()) {
+    const read = [], found = []; // found: one entry per row of an image
+    const rowAt = (y) => (read[y] ??= imageRow(b.getLine(b.viewportY + y), xa, xb));
     for (const y of marked) {
       if (y < ya || y >= yb) { continue; }
-      const { text, col } = rowCells(b.getLine(b.viewportY + y), xa, xb);
-      for (const m of text.matchAll(IMG_MARK)) {
-        const [row, rows, cols] = m.slice(2).map(Number);
-        if (row < 1 || row > rows || !cols) { continue; }
-        const x = col[m.index], end = m.index + m[0].length;
-        let i = end;
-        while (i < text.length && text[i] === ' ') { i++; }
-        if (i < text.length && col[i] < x + cols) { continue; }
-        if (!sameBackground(b.getLine(b.viewportY + y), x, Math.min(x + cols, xb))) { continue; }
-        const found = { id: m[1], x, y, row: row - 1, n: 1, rows, cols, clip: Math.min(cols, xb - x) };
-        const above = runs.find((r) => r.id === found.id && r.x === x && r.rows === rows && r.cols === cols
-          && r.clip === found.clip && r.y + r.n === y && r.row + r.n === found.row);
-        if (above) { above.n++; } else { runs.push(found); }
+      const line = rowAt(y);
+      for (const m of line.text.matchAll(IMG_MARK)) {
+        const [row, rows, cols] = m.slice(2).map(Number), x = line.col[m.index];
+        if (row < 1 || row > rows || !cols || !boxIsFree(line, m.index, m[0].length, cols)) { continue; }
+        found.push({ id: m[1], x, y, row: row - 1, rows, cols, clip: Math.min(cols, xb - x) });
       }
+    }
+    // A row whose id or numbers are smeared: the rows next to it tell what they were. `found` grows on the way.
+    for (const f of found) {
+      for (const step of [-1, 1]) {
+        const y = f.y + step, row = f.row + step;
+        if (y < ya || y >= yb || row < 0 || row >= f.rows || found.some((g) => g.y === y && g.x === f.x)) { continue; }
+        const line = rowAt(y), i = line.col.indexOf(f.x), mark = imageMark(f.id, row, f.rows, f.cols);
+        const same = i >= 0 && [...mark].every((c, k) => line.text[i + k] === c || line.text[i + k] === '\0');
+        if (same && boxIsFree(line, i, mark.length, f.cols)) { found.push({ ...f, y, row }); }
+      }
+    }
+    for (const { id, x, y, row, rows, cols, clip } of found.sort((f, g) => f.y - g.y || f.x - g.x)) {
+      const above = runs.find((r) => r.id === id && r.x === x && r.rows === rows && r.cols === cols
+        && r.clip === clip && r.y + r.n === y && r.row + r.n === row);
+      if (above) { above.n++; } else { runs.push({ id, x, y, row, n: 1, rows, cols, clip }); }
     }
   }
   return runs;
+}
+
+// The background of an image's box: that of most of its first marker, as a smear has its own.
+function boxBackground({ x, y }) {
+  const b = term.buffer.active, line = b.getLine(b.viewportY + y), count = {};
+  for (let k = 0; k < 9; k++) {
+    const cell = line.getCell(x + k);
+    if (cell) {
+      const bg = cellColor(cell, false);
+      count[bg] = (count[bg] ?? 0) + 1;
+    }
+  }
+  return Object.keys(count).reduce((p, q) => (count[q] > count[p] ? q : p));
 }
 
 // ---- files ----
@@ -103,7 +150,7 @@ const imageEls = []; // reused from render to render
 function placeImages() {
   const runs = findImageRuns();
   if (!runs.length && !imageEls.some((el) => !el.hidden)) { return; }
-  const [cw, ch] = cellSize(), b = term.buffer.active;
+  const [cw, ch] = cellSize();
   let used = 0;
   for (const r of runs) {
     const entry = imageCache.get(r.id);
@@ -117,11 +164,11 @@ function placeImages() {
       imageLayer.appendChild(el);
     }
     used++;
-    const img = el.children[0], bg = cellColor(b.getLine(b.viewportY + r.y).getCell(r.x), false);
+    const img = el.children[0];
     // The box covers the markers too, which can be longer than the image is wide.
-    const width = Math.max(r.clip, `[mt-img ${r.id} ${r.row + r.n}/${r.rows}x${r.cols}]`.length);
+    const width = Math.max(r.clip, imageMark(r.id, r.row + r.n - 1, r.rows, r.cols).length);
     moveTo(el, r.x * cw, r.y * ch);
-    Object.assign(el.style, { width: `${width * cw}px`, height: `${r.n * ch}px`, background: bg });
+    Object.assign(el.style, { width: `${width * cw}px`, height: `${r.n * ch}px`, background: boxBackground(r) });
     Object.assign(img.style, { width: `${r.cols * cw}px`, height: `${r.rows * ch}px`, transform: `translateY(${-r.row * ch}px)` });
     if (img.src !== entry.url) { img.src = entry.url; }
     el.hidden = false;

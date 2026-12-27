@@ -13,9 +13,9 @@
 | `ui/automath.js` | Auto-detect mode: scans the viewport for LaTeX in any program's output and overlays typeset math on the source cells. Toggle with Cmd-Shift-M. |
 | `ui/links.js` | Plain-URL links: a link provider that joins a URL across row breaks, xterm's soft wraps and, per pane (`paneRanges`), rows reaching the pane's edge (tmux and editors wrap with cursor moves). Uses auto-detect's `rowCells`, so loads after `automath.js`. |
 | `ui/pdf.js` | PDF pane: finds `bin/mathterm-pdf`'s markers on every render (`findPdfRects`) and puts a lazily imported pdf.js viewer over that rectangle; polls `pdf_mtime` to reload; wheel and keys scroll it. Form fields (pdf.js form layer) are the only part that takes clicks; Cmd-S saves them through `pdf_write`, and unsaved edits block reloads. |
-| `ui/images.js` | Images: finds the markers (`[mt-img <id> <row>/<rows>x<cols>]`, one per row) on every render (`findImageRuns`) and draws the image over them; a row whose box holds anything else isn't drawn. Polls nvim every second (`pollNvim`), reloads changed files, and previews `![..](..)` links on Cmd-click. |
+| `ui/images.js` | Images: finds the markers (`[mt-img <id> <row>/<rows>x<cols>]`, one per row) on every render (`findImageRuns`) and draws the image over them; a row whose box holds anything else isn't drawn, except a cursor animation's block characters (`SMEAR`), which the image covers. Polls nvim every second (`pollNvim`), reloads changed files, and previews `![..](..)` links on Cmd-click. |
 | `ui/nvim-images.lua` | Runs inside nvim on each poll: returns the images a note links to and keeps rows for them as virtual lines. Removes them when the calls stop (5 s; 60 s while the window is hidden, as WebKit slows its timers). |
-| `bin/mathterm-img` | Registers an image and prints its markers. |
+| `bin/mathterm-img` | Registers an image and prints its markers (`--center`: indented to the middle). |
 | `bin/mathterm-pdf` | Registers a PDF (`~/.cache/mathterm/pdf/<id>` = absolute path), draws the two markers in its pane, redraws on resize and every second, `q` quits and unregisters. |
 | `ui/index.html` | Loads xterm.js, KaTeX, and styles for overlays / the measuring probe. |
 | `ui/vendor/` | Copied from `node_modules` by `npm run vendor` (runs on `postinstall`). Gitignored. |
