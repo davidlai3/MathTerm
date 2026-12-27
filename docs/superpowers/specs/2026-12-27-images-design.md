@@ -83,6 +83,12 @@ say what's wrong.
 - The WebGL renderer under the image layer: the PDF pane does the same, so expected to work.
 - Up to about a second before a new link's image appears.
 
+## Changed while building
+
+- A hidden window goes on asking nvim, every third tick, and has its rows kept for 60 s instead of 5: WebKit slows a hidden
+  page's timers past 5 s, so the rows came and went.
+- Any key closes the preview; only Esc is kept from the shell.
+
 ## Later version (user request)
 
 - nvim at a "Press ENTER" prompt doesn't answer, so images stop updating, and past 5 s the rows can vanish until it's

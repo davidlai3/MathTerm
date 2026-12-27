@@ -2,6 +2,22 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-27: images
+User request: see the images in markdown notes while editing them in nvim, in tmux, as native to mathterm as possible (no
+plugin). Design: `docs/superpowers/specs/2026-12-27-images-design.md`.
+- **nvim:** an image link on its own line gets the image below it. The two problems were room and the path (relative to the
+  note, and hidden on screen by render-markdown.nvim). nvim solves both when asked over the socket it always listens on: it
+  knows the file, and virtual lines make room without touching it. The rows hold text markers that the image is drawn over,
+  like the PDF pane, so tmux needs nothing.
+- **`mathterm-img FILE`** prints an image. **Cmd-click** on an image link in any other output previews it.
+- `"nvimImages": false` in config.json turns the nvim part off.
+- Found on the way: WebKit slows a hidden page's timers past 5 s, so the rows vanished and came back until calls from a
+  hidden window asked for a minute. nvim 0.12 leaves removed virtual lines on screen if they were cut off by the window's
+  bottom, so it's told to redraw.
+- Verified in the app on macOS with the user's nvim config, in a tmux split: PNG, JPEG, SVG, a missing file, half-scrolled
+  images, a completion menu over one, an overwritten file, pane zoom, window switch. Cmd-click in an offscreen WebKit view
+  only. Not tried: Linux.
+
 ## 2026-12-24: 0.2.1, safety fixes
 User request, from the review in `notes/gap-analysis/`. Each has a test that failed first.
 - **Math could hide text.** `echo "$\phantom{";touch PWNED;"}$"` was drawn with the command invisible, and bash runs it.

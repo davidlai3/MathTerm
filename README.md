@@ -38,6 +38,16 @@ trackpad, or `j`/`k`, `space`/`b`, `g`/`G`, `+`/`-` while its pane is active; `q
 on the `PATH` of its shells (and of tmux servers started from them). Local files only. Fillable forms can be
 filled in: click a field, type, Esc to get back to the terminal, Cmd-S (Ctrl-Shift-S on Linux) to save over the file.
 
+## Images
+
+- **In your notes:** open a markdown file in nvim, and an image link on its own line (`![tree](img/tree.png)`) shows the
+  image below it, in tmux too. There's nothing to install or set up in nvim: mathterm asks it over the socket it
+  already has, and makes room with virtual lines, so the file isn't touched. The image updates when its file changes.
+- **In the shell:** `mathterm-img plot.png` prints one.
+- **Anywhere else** (`cat note.md`): Cmd-click an image link (Ctrl-click on Linux) to see it; Esc or a click closes it.
+
+PNG, JPEG, GIF, WebP and SVG. Local files only: images on the web aren't fetched, and it doesn't work over ssh.
+
 ## Install
 
 ### macOS
@@ -91,6 +101,7 @@ npx tauri build --bundles deb   # Linux: .deb in src-tauri/target/release/bundle
   "fontFamily": "Menlo, 'DejaVu Sans Mono', monospace",
   "lineHeight": 1.2,
   "autoDetectIgnore": ["*.tex", "*.sty", "*.cls"],
+  "nvimImages": true,
   "renderer": "webgl"
 }
 ```
@@ -102,6 +113,8 @@ keys (`background`, `foreground`, `black` ... `brightWhite`) to use any other sc
 `nvim hw7.tex`, since a `.tex` source usually has its PDF next to it. Patterns are globs matched against the
 file name of each argument, so program names work too (`"htop"`). The value shown is the default. With
 nvim's `set title`, switching files with `:e` is picked up as well.
+
+`nvimImages: false` turns off images in nvim; mathterm then never talks to it.
 
 `renderer: "dom"` uses xterm's DOM renderer instead of WebGL (slower scrolling; try it if rows draw stale).
 

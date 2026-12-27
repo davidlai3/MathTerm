@@ -42,6 +42,9 @@ npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
   `@xterm/headless` terminal and stubs for renderer.js's DOM helpers, writes text and asserts on `findMath()`.
   It tests detection and layout decisions, not pixels (use `npm run shot` for those). Values from the vm are another
   realm's arrays, so the harness JSON-clones them before `deepEqual`.
+- `test/nvim-images.test.js` runs `ui/nvim-images.lua` in a real nvim, and skips where there is none (CI).
+- Trying something in the app that starts tmux: `env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/x <app>`. From inside tmux the app
+  inherits `$TMUX`, and its tmux commands then go to your real server.
 - Debug capture (dev builds only, `npm start`; `npm run app` has none): Cmd-Shift-D (Linux: Ctrl-Shift-D) saves every chunk of pty output since the window opened (with the size it
   arrived at) plus the current screen to `~/mathterm-debug-<time>.jsonl`. `node test/replay.js <file>` replays
   it into `@xterm/headless` and diffs against the saved screen: same screen means the bytes produce it
