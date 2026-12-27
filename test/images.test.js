@@ -31,13 +31,13 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
   term.registerLinkProvider = () => {};
   const files = {}, calls = [], urls = new Set();
   const nvim = { answer: () => [] }; // what the nvims in the window say to { owner, cell, known }
-  const listeners = {};
+  const listeners = {}, flashes = [], body = el(), api = {};
   let blobs = 0;
   const ctx = vm.createContext({
-    term, config, console, setTimeout, keyBindings: [], links: {}, katex: {}, isMac: true,
+    term, config, console, setTimeout, keyBindings: [], links: {}, katex: {}, isMac: true, mod: () => false, modKey: () => false, flash: (m) => flashes.push(m),
     cellSize: () => [8, 20], katexFonts: new Promise(() => {}), setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0, performance: { now: () => 0 }, window: { addEventListener() {} },
-    document: { createElement: el, hidden: false, body: el(), addEventListener: (type, f) => { listeners[type] = f; } },
+    document: { createElement: el, hidden: false, body, addEventListener: (type, f) => { listeners[type] = f; } },
     Blob: class { constructor([data], { type = '' } = {}) { this.data = data; this.type = type; } },
     URL: {
       createObjectURL: (b) => { const u = `blob:${++blobs}`; urls.add(u); urls[u] = b; return u; },
@@ -60,6 +60,10 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
         if (!id) { throw new Error('not an image'); }
         return id;
       }
+      if (cmd === 'image_open') {
+        if (!api.opened) { throw new Error('no such file'); }
+        return Object.assign(new Uint8Array([137]).buffer, api.opened);
+      }
       if (!cmd.startsWith('image_')) { return ''; }
       if (!file) { throw new Error('not registered'); }
       return cmd === 'image_mtime' ? file.mtime : Object.assign(new Uint8Array(file.bytes ?? [137]).buffer, { file: { ...file } });
@@ -67,8 +71,12 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
   });
   vm.runInContext(`${src('themes.js')}${src('automath.js')}${src('images.js')}`, ctx);
   const run = (code) => vm.runInContext(code, ctx);
+  ctx.term.focus = () => {};
   const settle = () => new Promise((r) => setTimeout(r, 5));
-  return {
+  return Object.assign(api, {
+    flashes,
+    previews: () => body.children,
+    key: (e) => ctx.keyBindings.some((k) => k({ preventDefault() {}, ...e })),
     run, files, calls, urls, settle, nvim,
     visibilityChanged: () => listeners.visibilitychange(),
     count: (cmd) => calls.filter(([c]) => c === cmd).length,
@@ -77,7 +85,7 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
     // drawn boxes, as on screen: position and size in cells, the image's offset in rows
     drawn: () => clone(run('imageLayer').children.filter((e) => !e.hidden).map((e) => ({
       at: e.style.transform, w: e.style.width, h: e.style.height, img: e.children[0].style.transform, src: e.children[0].src }))),
-  };
+  });
 }
 
 test('markers of one image make one run', async () => {
@@ -341,6 +349,64 @@ test('an image printed in the shell is reloaded when its file changes', async ()
   p.files[ID] = { mtime: 2, w: 320, h: 20 };
   await p.run('pollImages()');
   assert.equal(p.count('image_read'), 2);
+});
+
+// ---- links in other output ----
+const linksOn = async (p, line, y = 0) => { await p.write(line); return clone(p.run(`imageLinks(${y})`)); };
+
+test('preview: image links in a line, with their columns', async () => {
+  const p = await page();
+  assert.deepEqual(await linksOn(p, 'see ![a](p.png) and ![b](q.jpg "t")'),
+    [{ path: 'p.png', xa: 4, xb: 15 }, { path: 'q.jpg', xa: 20, xb: 35 }]);
+});
+
+test('preview: paths with spaces, escapes and parentheses, and columns after wide characters', async () => {
+  const p = await page();
+  assert.deepEqual(await linksOn(p, '世界 ![a](<my pic.png>)\r\n![](v(1).png)\r\n![x](~/a%20b.svg)'),
+    [{ path: 'my pic.png', xa: 5, xb: 23 }]);
+  assert.deepEqual(clone(p.run('imageLinks(1)')), [{ path: 'v(1).png', xa: 0, xb: 13 }]);
+  assert.deepEqual(clone(p.run('imageLinks(2)')), [{ path: '~/a%20b.svg', xa: 0, xb: 17 }]);
+});
+
+test('preview: not a plain link, the web, or another kind of file', async () => {
+  const p = await page();
+  assert.deepEqual(await linksOn(p, '[a](p.png) ![a](https://x/y.png) ![a](notes.txt) ![a]()'), []);
+});
+
+test('preview: a link in one pane does not run into the next', async () => {
+  const p = await page();
+  let s = '';
+  for (let y = 0; y < 12; y++) { s += at(y, 30, '│'); }
+  assert.deepEqual(await linksOn(p, `${s}${at(2, 20, '![a](p')}${at(2, 31, '.png)')}`, 2), []);
+});
+
+test('preview: opens the file, from the folder of the pane under the link; keys close it, and only Esc stays out of the shell', async () => {
+  const p = await page();
+  p.opened = { file: { w: 100, h: 50 } };
+  await p.run("openPreview('p.png', 7, 3)");
+  assert.deepEqual(p.calls.filter(([c]) => c === 'image_open').map(([, a]) => clone(a)), [{ path: 'p.png', col: 7, row: 3 }]);
+  assert.equal(p.previews().length, 1);
+  assert.equal(p.urls.size, 1);
+  p.key({ type: 'keydown', key: 'Meta' });
+  assert.equal(p.previews().length, 1, 'a modifier alone is not typing');
+  assert.equal(p.key({ type: 'keydown', key: 'Escape' }), true);
+  assert.equal(p.previews().length, 0);
+  assert.equal(p.urls.size, 0);
+  await p.run("openPreview('p.png', 7, 3)");
+  assert.equal(p.key({ type: 'keydown', key: 'a' }), false, 'typing goes on in the shell');
+  assert.equal(p.previews().length, 0);
+  assert.equal(p.key({ type: 'keydown', key: 'Escape' }), false, 'with none open, Esc is the shell\'s');
+});
+
+test('preview: a file that is missing or no image says so', async () => {
+  const p = await page();
+  p.opened = null;
+  await p.run("openPreview('p.png', 0, 0)");
+  p.opened = { file: { w: 0 } };
+  await p.run("openPreview('p.png', 0, 0)");
+  assert.equal(p.previews().length, 0);
+  assert.equal(p.flashes.length, 2);
+  assert.equal(p.urls.size, 0);
 });
 
 // ---- bin/mathterm-img ----

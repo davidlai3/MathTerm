@@ -469,7 +469,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, paste, pdf_read, pdf_mtime, pdf_write,
-            images::image_register, images::image_read, images::image_mtime, images::nvim_images])
+            images::image_register, images::image_read, images::image_mtime, images::nvim_images, images::image_open])
         .run(tauri::generate_context!())
         .expect("error while running mathterm");
 }

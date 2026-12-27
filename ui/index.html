@@ -36,6 +36,9 @@
     .image-layer { z-index: 4; }
     .image-layer > div { position: absolute; left: 0; top: 0; overflow: hidden; } /* placed by transform */
     .image-layer img { display: block; object-fit: scale-down; object-position: left top; }
+    #image-preview { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+                     background: rgba(0, 0, 0, .6); cursor: zoom-out; }
+    #image-preview img { max-width: 90%; max-height: 90%; }
     .pdf-view { position: absolute; overflow: auto; z-index: 6; pointer-events: none; background: var(--bg); }
     .pdf-view[hidden] { display: none; }
     /* Only form fields take clicks; pdf.js's sections (links, popups) would otherwise catch them. */

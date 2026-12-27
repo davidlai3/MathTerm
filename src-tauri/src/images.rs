@@ -138,20 +138,31 @@ fn descendants(table: &[(u32, u32)], root: u32) -> Vec<u32> {
     found
 }
 
-/// The shells in every window of the tmux session that a client among `pids` shows. Hidden windows too: an nvim there
-/// would drop its rows, and show the note jumping when you switch back.
-/// ponytail: tmux's default server only (not `-L` / `-S`), like `foreground`.
-fn tmux_shells(pids: &[u32]) -> Vec<u32> {
-    let shells = || {
-        let clients = tmux(&["list-clients", "-F", "#{client_pid} #{session_id}"])?;
-        let session = clients.lines().find_map(|l| {
-            let (pid, session) = l.split_once(' ')?;
-            pids.contains(&pid.parse().ok()?).then_some(session)
-        })?;
-        let panes = tmux(&["list-panes", "-s", "-t", session, "-F", "#{pane_pid}"])?;
-        Some(panes.lines().filter_map(|l| l.parse().ok()).collect())
+/// (pid, parent) of every process.
+fn process_table() -> Vec<(u32, u32)> {
+    let ps = run("ps", &["-axo", "pid=,ppid="]).unwrap_or_default();
+    let pair = |l: &str| {
+        let mut f = l.split_whitespace().map(|n| n.parse().ok());
+        Some((f.next()??, f.next()??))
     };
-    shells().unwrap_or_default()
+    ps.lines().filter_map(pair).collect()
+}
+
+/// The tmux session that a client among `pids` shows.
+/// ponytail: tmux's default server only (not `-L` / `-S`), like `foreground`.
+fn tmux_session(pids: &[u32]) -> Option<String> {
+    let clients = tmux(&["list-clients", "-F", "#{client_pid} #{session_id}"])?;
+    clients.lines().find_map(|l| {
+        let (pid, session) = l.split_once(' ')?;
+        pids.contains(&pid.parse().ok()?).then(|| session.to_string())
+    })
+}
+
+/// The shells in every window of that session. Hidden windows too: an nvim there would drop its rows, and show the note
+/// jumping when you switch back.
+fn tmux_shells(pids: &[u32]) -> Vec<u32> {
+    let panes = tmux_session(pids).and_then(|s| tmux(&["list-panes", "-s", "-t", &s, "-F", "#{pane_pid}"]));
+    panes.unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect()
 }
 
 /// The program a process runs. The nvim on PATH may be another one, or none: launched from the Dock, PATH is minimal.
@@ -206,14 +217,7 @@ fn ask_nvims(roots: &[u32], run_dirs: &[PathBuf], args: &str) -> Vec<String> {
     if sockets.is_empty() {
         return Vec::new(); // asked every second: without an nvim there's no need for ps
     }
-    let ps = run("ps", &["-axo", "pid=,ppid="]).unwrap_or_default();
-    let table: Vec<(u32, u32)> = ps
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split_whitespace().map(|n| n.parse().ok());
-            Some((f.next()??, f.next()??))
-        })
-        .collect();
+    let table = process_table();
     let below = |roots: &[u32]| roots.iter().flat_map(|r| descendants(&table, *r)).collect::<Vec<_>>();
     let mut shown = below(roots);
     shown.extend(below(&tmux_shells(&shown)));
@@ -238,6 +242,74 @@ pub fn nvim_images(window: WebviewWindow, session: State<Session>, args: String)
     let mut run_dirs: Vec<PathBuf> = env.chain([PathBuf::from("/tmp")]).collect();
     run_dirs.dedup();
     ask_nvims(&[shell], &run_dirs, &args)
+}
+
+// ---- preview ----
+// `![alt](path)` in any program's output, opened with a click: relative to the folder of the pane it's in.
+
+/// What `pane_at` reads. The number of status lines above the panes, whether one is zoomed, then the pane.
+const PANES: &str = "#{?#{==:#{status-position},top},#{?#{==:#{status},on},1,#{?#{==:#{status},off},0,#{status}}},0} \
+    #{window_zoomed_flag} #{pane_active} #{pane_left} #{pane_top} #{pane_width} #{pane_height} #{pane_current_path}";
+
+/// The folder of the tmux pane at a cell of the window.
+fn pane_at(list: &str, col: u16, row: u16) -> Option<PathBuf> {
+    list.lines().find_map(|l| {
+        let f: Vec<&str> = l.splitn(8, ' ').collect();
+        let n: Vec<u16> = f.get(..7)?.iter().map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        let [above, zoomed, active, left, top, width, height] = n[..] else { return None };
+        let top = top + above;
+        let inside = (left..left + width).contains(&col) && (top..top + height).contains(&row);
+        (inside && (zoomed == 0 || active == 1)).then(|| PathBuf::from(f[7]))
+    })
+}
+
+/// A process's current folder.
+fn folder(pid: u32) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let files = run("lsof", &["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])?;
+        files.lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from)
+    } else {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+}
+
+/// The file a link names: `%20` and the like only count when there's no file by the name as written.
+fn preview_path(path: &str, from: &Path, home: &Path) -> PathBuf {
+    let absolute = |p: &str| match p.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => from.join(p),
+    };
+    let as_written = absolute(path);
+    if as_written.exists() {
+        return as_written;
+    }
+    let (bytes, mut decoded, mut i) = (path.as_bytes(), Vec::new(), 0);
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).filter(|h| bytes[i] == b'%' && h.iter().all(u8::is_ascii_hexdigit));
+        match hex.and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) {
+            Some(b) => { decoded.push(b); i += 3; }
+            None => { decoded.push(bytes[i]); i += 1; }
+        }
+    }
+    String::from_utf8(decoded).map_or(as_written, |p| absolute(&p))
+}
+
+/// Bytes of the image a link at cell (`col`, `row`) names.
+#[tauri::command(async)]
+pub fn image_open(window: WebviewWindow, session: State<Session>, path: String, col: u16, row: u16) -> Result<Response, String> {
+    let (shell, front) = match session.0.lock().unwrap().get(window.label()) {
+        Some(p) => (p.pid, p.master.process_group_leader()),
+        None => (None, None),
+    };
+    let tmux_session = shell.and_then(|pid| tmux_session(&descendants(&process_table(), pid)));
+    let from = match tmux_session {
+        Some(s) => tmux(&["list-panes", "-t", &s, "-F", PANES]).and_then(|list| pane_at(&list, col, row)),
+        None => front.and_then(|pid| folder(pid as u32)),
+    };
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let file = preview_path(&path, &from.unwrap_or_else(|| home.clone()), &home);
+    readable(&file)?;
+    std::fs::read(file).map(Response::new).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -311,6 +383,46 @@ mod tests {
         prune(&d, day * 30);
         assert!(!d.join("0000000a").exists());
         assert!(d.join("0000000b").exists());
+    }
+
+    #[test]
+    fn the_pane_under_a_link() {
+        // status lines on top, zoomed, active, left, top, width, height, folder
+        let split = "0 0 1 0 0 40 24 /left dir\n0 0 0 41 0 39 11 /top\n0 0 0 41 12 39 12 /bottom\n";
+        assert_eq!(pane_at(split, 0, 0), Some("/left dir".into()));
+        assert_eq!(pane_at(split, 41, 10), Some("/top".into()));
+        assert_eq!(pane_at(split, 79, 12), Some("/bottom".into()));
+        assert_eq!(pane_at(split, 40, 3), None); // the border
+        assert_eq!(pane_at(split, 0, 24), None); // the status line
+        // the status line on top moves everything down by one
+        let top = "1 0 0 0 0 80 11 /upper\n1 0 1 0 12 80 11 /lower\n";
+        assert_eq!(pane_at(top, 0, 0), None);
+        assert_eq!(pane_at(top, 0, 11), Some("/upper".into()));
+        assert_eq!(pane_at(top, 0, 13), Some("/lower".into()));
+        // a zoomed pane covers the others, which still have their places
+        let zoomed = "0 1 0 0 0 40 24 /hidden\n0 1 1 0 0 80 24 /zoomed\n";
+        assert_eq!(pane_at(zoomed, 5, 5), Some("/zoomed".into()));
+        assert_eq!(pane_at("", 0, 0), None);
+    }
+
+    #[test]
+    fn preview_paths() {
+        let (at, home) = (Path::new("/work"), Path::new("/home/me"));
+        assert_eq!(preview_path("a.png", at, home), Path::new("/work/a.png"));
+        assert_eq!(preview_path("~/a.png", at, home), Path::new("/home/me/a.png"));
+        assert_eq!(preview_path("/x/a.png", at, home), Path::new("/x/a.png"));
+        // %20 only where there's no file by the name as written
+        let d = setup("escapes");
+        fs::write(d.join("a%20b.png"), b"x").unwrap();
+        assert_eq!(preview_path("a%20b.png", &d, home), d.join("a%20b.png"));
+        assert_eq!(preview_path("c%20%C3%A9.png", &d, home), d.join("c é.png"));
+        assert_eq!(preview_path("100%.png", &d, home), d.join("100%.png"));
+    }
+
+    #[test]
+    fn the_folder_of_a_process() {
+        let here = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(folder(std::process::id()), Some(here));
     }
 
     #[test]

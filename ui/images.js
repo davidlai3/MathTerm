@@ -3,7 +3,7 @@
 // image over them. tmux only ever carries the text, so splits, scrolling and window switches move or hide images for
 // free, and a half-scrolled image shows the rows that are left. The id only names a file registered with Rust (images.rs),
 // so screen text can't open arbitrary files.
-// Uses `term`, `invoke`, `cellSize` from renderer.js and `addLayer`, `paneRegions`, `rowCells`, `cellColor`, `moveTo`
+// Uses `term`, `invoke`, `config`, `cellSize`, `flash`, `keyBindings`, `links`, `isMac` from renderer.js and `addLayer`, `paneRegions`, `rowCells`, `cellColor`, `moveTo`
 // from automath.js.
 
 const IMG_MARK = /\[mt-img ([0-9a-f]{8}) (\d{1,3})\/(\d{1,3})x(\d{1,4})\]/g;
@@ -202,3 +202,79 @@ function pollTick() {
 }
 setInterval(pollTick, 1000);
 document.addEventListener('visibilitychange', pollNvim); // the time the rows are kept changes
+
+// ---- links in other output ----
+// `![alt](path)` that some program printed (`cat note.md`): there are no rows for the image, so Cmd-click (Ctrl-click off
+// macOS) shows it over the terminal.
+// ponytail: a link broken across rows isn't found; join rows like links.js if that comes up.
+const IMAGE_LINK = /!\[[^\]]*\]\((<[^<>]*>|(?:[^()<>]|\([^()]*\))+?)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g;
+
+// Image links on buffer row by (0-based): [{ path, xa, xb }], columns xa..xb of that row.
+function imageLinks(by) {
+  const b = term.buffer.active, y = by - b.viewportY, out = [];
+  const line = b.getLine(by);
+  if (!line?.translateToString(true).includes('![')) { return out; }
+  for (const { xa, xb, ya, yb } of paneRegions()) {
+    if (y < ya || y >= yb) { continue; }
+    const { text, col, wid } = rowCells(line, xa, xb);
+    for (const m of text.matchAll(IMAGE_LINK)) {
+      const path = m[1].replace(/^<(.*)>$/, '$1').trim(), last = m.index + m[0].length - 1;
+      if (/^[a-z][a-z0-9+.-]*:/i.test(path) || !/\.(png|jpe?g|gif|webp|svg)$/i.test(path)) { continue; }
+      out.push({ path, xa: col[m.index], xb: col[last] + wid[last] });
+    }
+  }
+  return out;
+}
+
+let closePreview = null; // while one is open
+
+// Rust looks a relative path up from the folder of the pane at this cell.
+async function openPreview(path, col, row) {
+  closePreview?.();
+  let url = null;
+  try {
+    url = blobUrl(await invoke('image_open', { path, col, row }));
+    const img = document.createElement('img');
+    const probe = new Image();
+    probe.src = url;
+    await probe.decode();
+    if (!probe.naturalWidth) { throw new Error('no size'); }
+    img.src = url;
+    const box = document.createElement('div');
+    box.id = 'image-preview';
+    box.appendChild(img);
+    closePreview?.(); // another one opened meanwhile
+    closePreview = () => {
+      box.remove();
+      URL.revokeObjectURL(url);
+      closePreview = null;
+    };
+    box.onclick = () => closePreview?.();
+    box.onmousedown = (e) => e.preventDefault(); // the terminal keeps the focus
+    document.body.appendChild(box);
+  } catch (e) {
+    if (url) { URL.revokeObjectURL(url); }
+    flash(`image: ${typeof e === 'string' ? e : `can't show ${path}`}`, 4000); // Rust's errors are strings
+  }
+}
+
+// Any key closes it. Esc only does that; the rest is typing, and goes on to the shell.
+keyBindings.push((e) => {
+  if (!closePreview || ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) { return false; }
+  closePreview();
+  return e.key === 'Escape';
+});
+
+term.registerLinkProvider({
+  provideLinks(y, done) { // y: 1-based buffer row
+    done(imageLinks(y - 1).map(({ path, xa, xb }) => ({
+      text: path,
+      range: { start: { x: xa + 1, y }, end: { x: xb, y } },
+      activate: (e) => {
+        if (isMac ? e.metaKey : e.ctrlKey) { openPreview(path, xa, y - 1 - term.buffer.active.viewportY); }
+      },
+      hover: (e) => links.hover(e, path),
+      leave: links.leave,
+    })));
+  },
+});
