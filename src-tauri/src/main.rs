@@ -1,3 +1,4 @@
+mod images;
 mod pty;
 
 use portable_pty::CommandBuilder;
@@ -245,16 +246,22 @@ fn foreground(window: WebviewWindow, session: State<Session>, cache: State<Foreg
 }
 
 /// Trimmed stdout of a command, or None if it couldn't run or failed.
-fn run(cmd: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let o = std::process::Command::new(cmd).args(args).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
+/// Output of a tmux command, asked of the default server.
+pub(crate) fn tmux(args: &[&str]) -> Option<String> {
+    // Launched from the Dock, PATH is only /usr/bin:/bin:..., so try Homebrew's locations too.
+    // Nor is there a LANG then: without -u tmux writes `_` for anything but ASCII.
+    let args = [&["-u"], args].concat();
+    ["tmux", "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].iter().find_map(|t| run(t, &args))
+}
+
 /// Command line of the foreground process in the active pane of the tmux client on `client_tty`.
 fn tmux_pane_args(client_tty: &str) -> Option<String> {
-    // Launched from the Dock, PATH is only /usr/bin:/bin:..., so try Homebrew's locations too.
-    let fmt = ["list-clients", "-F", "#{client_tty} #{pane_tty}"];
-    let clients = ["tmux", "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].iter().find_map(|t| run(t, &fmt))?;
+    let clients = tmux(&["list-clients", "-F", "#{client_tty} #{pane_tty}"])?;
     let pane = clients.lines().find_map(|l| l.strip_prefix(client_tty)?.strip_prefix(' '))?;
     // the pane's foreground process group: its processes have pgid == the tty's tpgid
     let ps = run("ps", &["-ww", "-o", "pgid=,tpgid=,args=", "-t", pane.trim_start_matches("/dev/")])?;
@@ -443,6 +450,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             fn_f_fullscreen();
             open_window(app.handle(), "main", None, false)?;
+            std::thread::spawn(|| images::prune(&images::dir(), std::time::Duration::from_secs(30 * 24 * 3600)));
             #[cfg(target_os = "macos")]
             if let Ok(path) = std::env::var("MATHTERM_SHOT") {
                 shot_after_delay(app, path);
@@ -462,7 +470,8 @@ fn main() {
                 window.state::<Foreground>().0.lock().unwrap().remove(window.label());
             }
         })
-        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, paste, pdf_read, pdf_mtime, pdf_write])
+        .invoke_handler(tauri::generate_handler![start, ack, write, resize, open_url, config, foreground, new_window, dev, save_debug, copy, paste, pdf_read, pdf_mtime, pdf_write,
+            images::image_register, images::image_read, images::image_mtime, images::nvim_images, images::image_open])
         .run(tauri::generate_context!())
         .expect("error while running mathterm");
 }

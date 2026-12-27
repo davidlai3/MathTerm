@@ -17,6 +17,8 @@ pub struct Pty {
     out: Arc<(Mutex<Out>, Condvar)>,
     emit: Emit,
     shell: Box<dyn ChildKiller + Send + Sync>,
+    /// The shell's process id.
+    pub pid: Option<u32>,
 }
 
 /// Pty output on its way to the window, with flow control: one `pty` event at a time, the next when the
@@ -88,7 +90,7 @@ impl Pty {
             }
         });
 
-        let shell = child.clone_killer();
+        let (shell, pid) = (child.clone_killer(), child.process_id());
         let emit: Emit = Arc::new(emit);
         let out = Arc::new((Mutex::new(Out::default()), Condvar::new()));
         let (reader_out, reader_emit) = (out.clone(), emit.clone());
@@ -112,7 +114,7 @@ impl Pty {
             let _ = child.wait();
             on_exit();
         });
-        Ok(Pty { writer, master: pair.master, out, emit, shell })
+        Ok(Pty { writer, master: pair.master, out, emit, shell, pid })
     }
 
     pub fn write(&self, data: impl Into<Vec<u8>>) {

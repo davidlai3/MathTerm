@@ -1,7 +1,8 @@
 # mathterm notes
 
 A terminal that typesets LaTeX natively (KaTeX, vector text) instead of approximating it with Unicode or images.
-The one feature is auto-detect: math in any program's output is typeset in place.
+The main feature is auto-detect: math in any program's output is typeset in place. It also shows PDFs in a pane, and images
+(in markdown notes in nvim, and printed in the shell).
 
 | File | What's in it |
 |---|---|

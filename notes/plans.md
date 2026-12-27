@@ -72,6 +72,21 @@ The mode exists (see [auto-detect.md](auto-detect.md)). Still to do:
 - **Tight fit.** Inline math with text directly above and below has only its row.
 - Stacked equations with no blank row between them get no extra room and stay small.
 
+## Images
+
+The feature is in (see [changelog.md](changelog.md)). Left:
+
+- **nvim at a "Press ENTER" prompt** (user wants this in a later version). It doesn't answer there, so images stop
+  updating, and after 5 s their rows go until the prompt is dismissed. `nvim_get_mode` does answer (it's api-fast), but not
+  through `--remote-expr`: it would take speaking msgpack-RPC on the socket.
+- A new link's image takes up to a second to show: polling. Each poll starts `ps`, tmux and one `nvim` per nvim (20-30 ms in
+  all), only while an nvim is running. An RPC connection would fix that too.
+- After running the same `:colorscheme` again, the markers' color is lost: another terminal attached to that tmux session
+  shows them as text (mathterm draws over them).
+- ssh; nvim in a tmux started with `-L` / `-S`; links in the middle of a line; `![[wiki]]` links.
+- `imgcat`, sixel and kitty graphics: `@xterm/addon-image` covers the first two (see
+  [gap-analysis/1-protocols.md](gap-analysis/1-protocols.md)).
+
 ## Smaller items
 
 1. Line wrap: done for soft wraps and for real newlines inside inline math (see [auto-detect.md](auto-detect.md)).
