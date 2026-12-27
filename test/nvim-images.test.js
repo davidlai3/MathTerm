@@ -175,16 +175,61 @@ test('the note, its modified flag and its undo history are not touched', { skip 
   assert.deepEqual(await n.lua('return vim.api.nvim_buf_get_lines(0, 0, -1, false)'), ['![a](a.png)']);
 });
 
-test('everything is gone 5 seconds after the last call, and another window can take over', { skip }, async () => {
+// What nvim's screen shows, which can lag behind what is reserved.
+const markersOnScreen = (n) => n.lua(`
+  local shown = 0
+  for y = 1, vim.o.lines do
+    local row = ''
+    for x = 1, 20 do row = row .. vim.fn.screenstring(y, x) end
+    if row:find('mt-img', 1, true) then shown = shown + 1 end
+  end
+  return shown`);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Three images of 15 rows in a window of 40: nvim leaves rows of the one cut off at the bottom on screen unless told
+// to redraw.
+const OVERFLOWING = 'one\n![a](a.png)\ntwo\n![a](a.png)\nthree\n![a](a.png)\nend\n';
+
+test('rows go when no call renews them in time, off the screen too', { skip }, async () => {
+  const n = await nvim(OVERFLOWING);
+  const known = { [n.at('notes/a.png')]: { id: ID, w: 400, h: 300 } };
+  await n.call({ known, expire: 1000 });
+  await wait(700);
+  await n.call({ known, expire: 1000 }); // the time starts over
+  await wait(700);
+  assert.equal((await n.rows()).length, 3);
+  assert.ok(await markersOnScreen(n) > 30);
+  await wait(600);
+  assert.deepEqual(await n.rows(), []);
+  await wait(50);
+  assert.equal(await markersOnScreen(n), 0);
+});
+
+test('the rows of a deleted image leave the screen', { skip }, async () => {
+  const n = await nvim(OVERFLOWING);
+  const known = { [n.at('notes/a.png')]: { id: ID, w: 400, h: 300 } };
+  await n.call({ known });
+  await wait(50);
+  assert.ok(await markersOnScreen(n) > 30);
+  await n.call({ known: {} });
+  await wait(50);
+  assert.equal(await markersOnScreen(n), 0);
+});
+
+test('without a time of its own a call lasts 5 seconds', { skip }, async () => {
+  const n = await nvim('![a](a.png)\n');
+  await n.call({ known: { [n.at('notes/a.png')]: { id: ID, w: 400, h: 200 } } });
+  await wait(4500);
+  assert.equal((await n.rows()).length, 1);
+  await wait(900);
+  assert.deepEqual(await n.rows(), []);
+});
+
+test('once the first window is gone, another one decides the size', { skip }, async () => {
   const n = await nvim('![a](a.png)\n');
   const known = { [n.at('notes/a.png')]: { id: ID, w: 400, h: 200 } };
-  await n.call({ owner: 'a', known });
-  await new Promise((r) => setTimeout(r, 3500));
-  await n.call({ owner: 'a', known }); // still there: the 5 seconds start over
-  await new Promise((r) => setTimeout(r, 3500));
-  assert.equal((await n.rows()).length, 1);
-  await new Promise((r) => setTimeout(r, 2500));
-  assert.deepEqual(await n.rows(), []);
+  await n.call({ owner: 'a', known, expire: 200 });
+  await wait(300);
   await n.call({ owner: 'b', cell: [16, 40], known });
   assert.deepEqual((await n.rows()).map(boxOf), ['5x25']);
 });

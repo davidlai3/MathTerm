@@ -1,20 +1,29 @@
 -- Runs inside nvim, sent there once a second by mathterm (images.rs). Reserves rows for the images a note links to, as
 -- virtual lines holding the markers ui/images.js draws over: not part of the file, its undo history or `modified`.
--- In: { owner, cell = { w, h }, known = { [path] = { id, w, h } } }, pixels. Returns JSON { paths = { ... } }: every image
+-- In: { owner, expire = ms, cell = { w, h }, known = { [path] = { id, w, h } } }, sizes in pixels. Returns JSON { paths = { ... } }: every image
 -- linked in a markdown window of this tab, so mathterm can load the ones it doesn't know and call again.
 local args = ...
-local EXPIRE = 5000 -- ms without a call before the rows go: mathterm quit, crashed, or its tmux client detached
+-- How long the rows stay without another call: mathterm quit, crashed, or its tmux client detached.
+local expire = args.expire or 5000
 local ns = vim.api.nvim_create_namespace('mathterm_images')
 
 -- Each call loads this file anew, so what it has to remember is global.
-local state = _G.mathterm_images or { timer = vim.uv.new_timer(), last = 0 }
+local state = _G.mathterm_images or { timer = vim.uv.new_timer() }
 _G.mathterm_images = state
+
+-- nvim 0.12 leaves rows on screen that were cut off by the bottom of the window when they're removed.
+local function redraw(buf)
+  if not pcall(vim.api.nvim__redraw, { buf = buf, valid = false }) then -- not a stable function
+    vim.cmd('redraw!')
+  end
+end
 
 local function clear()
   state.owner = nil
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_loaded(buf) then
+    if vim.api.nvim_buf_is_loaded(buf) and #vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { limit = 1 }) > 0 then
       vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+      redraw(buf)
     end
   end
 end
@@ -96,6 +105,7 @@ end
 
 -- Makes the reserved rows in `buf` those of `wanted` (line -> markers), leaving the ones that are right alone.
 local function reserve(buf, wanted)
+  local removed = false
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
     local id, line, rows = mark[1], mark[2], mark[4].virt_lines
     -- the first marker names the image and its size
@@ -103,10 +113,14 @@ local function reserve(buf, wanted)
       wanted[line] = nil
     else
       vim.api.nvim_buf_del_extmark(buf, ns, id)
+      removed = true
     end
   end
   for line, rows in pairs(wanted) do
     vim.api.nvim_buf_set_extmark(buf, ns, line, 0, { virt_lines = rows })
+  end
+  if removed then
+    redraw(buf)
   end
 end
 
@@ -121,11 +135,10 @@ for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
 end
 
 -- Two mathterm windows can show this nvim (one tmux session, two clients), with other cell sizes: the first one decides.
-local now = vim.uv.now()
-local mine = state.owner == nil or state.owner == args.owner or now - state.last > EXPIRE
+local mine = state.owner == nil or state.owner == args.owner -- `clear` forgets the owner
 if mine then
-  state.owner, state.last = args.owner, now
-  state.timer:start(EXPIRE, 0, vim.schedule_wrap(clear))
+  state.owner = args.owner
+  state.timer:start(expire, 0, vim.schedule_wrap(clear))
   set_highlight()
 end
 

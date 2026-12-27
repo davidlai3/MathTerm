@@ -5,6 +5,7 @@ const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const CHECKS = { // key -> [whether a value is fine, what it should be]
   theme: [(v) => typeof v === 'string' || isObject(v), 'a theme name or an object of colors'],
   fontFamily: [(v) => typeof v === 'string', 'a string'],
+  nvimImages: [(v) => typeof v === 'boolean', 'true or false'],
   renderer: [(v) => typeof v === 'string', '"webgl" or "dom"'],
   autoDetectIgnore: [(v) => Array.isArray(v) && v.every((s) => typeof s === 'string'), 'a list of patterns, like ["*.tex"]'],
 };

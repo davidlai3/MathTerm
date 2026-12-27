@@ -118,3 +118,87 @@ function placeImages() {
 
 term.onRender(placeImages);
 term.onResize(placeImages);
+
+// ---- nvim ----
+// Once a second Rust runs nvim-images.lua in every nvim of this window (images.rs). It's told the images known so far and
+// reserves rows for them; it answers with the images the open notes link to. Asking is also what keeps the rows: once
+// `expire` ms pass without a call (mathterm quit, tmux detached) nvim drops them.
+const nvimOwner = Math.random().toString(36).slice(2); // of two windows showing one nvim, the first sizes the rows
+const imageIds = new Map(); // path -> id, once registered
+let linkedPaths = []; // in the notes open now
+let askingNvim = false;
+
+// Bring a registered image up to date: load it if it's new or its file changed. `mtime` null: there's no file now.
+async function refreshImage(id) {
+  const entry = imageCache.get(id);
+  const mtime = await invoke('image_mtime', { id }).catch(() => null);
+  if (!entry || (mtime !== null && mtime !== entry.mtime)) {
+    await loadImage(id);
+  } else {
+    entry.mtime = mtime;
+  }
+}
+
+async function refreshLinked(path) {
+  if (!imageIds.has(path)) {
+    const id = await invoke('image_register', { path }).catch(() => null); // no such file (yet), or not an image
+    if (id === null) { return; }
+    imageIds.set(path, id);
+  }
+  await refreshImage(imageIds.get(path));
+}
+
+// path -> { id, w, h } of the linked images that can be shown.
+function knownImages() {
+  const known = {};
+  for (const path of linkedPaths) {
+    const id = imageIds.get(path), entry = imageCache.get(id);
+    if (entry?.url && entry.mtime !== null) { known[path] = { id, w: entry.w, h: entry.h }; }
+  }
+  return known;
+}
+
+function pathsIn(answer) {
+  try {
+    return JSON.parse(answer).paths.filter((p) => typeof p === 'string');
+  } catch {
+    return []; // an error message, or nothing
+  }
+}
+
+async function pollNvim() {
+  if (config.nvimImages === false || askingNvim) { return; }
+  askingNvim = true;
+  try {
+    for (let again = false; ; again = true) {
+      const known = knownImages();
+      // WebKit slows a hidden page's timers, by more than 5 s: every note would jump as its rows went and came back.
+      const expire = document.hidden ? 60000 : 5000;
+      const args = JSON.stringify({ owner: nvimOwner, expire, cell: cellSize(), known });
+      const answers = await invoke('nvim_images', { args });
+      linkedPaths = [...new Set(answers.flatMap(pathsIn))];
+      await Promise.all(linkedPaths.map(refreshLinked));
+      // Something new to show: tell nvim now instead of in a second.
+      if (again || JSON.stringify(knownImages()) === JSON.stringify(known)) { break; }
+    }
+  } catch (e) {
+    console.warn('nvim images', e);
+  } finally {
+    askingNvim = false;
+  }
+}
+
+// Images printed in the shell: reload the ones on screen whose file changed.
+async function pollImages() {
+  const linked = new Set(linkedPaths.map((p) => imageIds.get(p))); // pollNvim looks after these
+  const ids = new Set(findImageRuns().map((r) => r.id).filter((id) => imageCache.has(id) && !linked.has(id)));
+  await Promise.all([...ids].map(refreshImage));
+}
+
+let hiddenTicks = 0;
+function pollTick() {
+  if (document.hidden && ++hiddenTicks % 3) { return undefined; }
+  return Promise.all([pollNvim(), pollImages()]);
+}
+setInterval(pollTick, 1000);
+document.addEventListener('visibilitychange', pollNvim); // the time the rows are kept changes

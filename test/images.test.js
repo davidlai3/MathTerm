@@ -30,12 +30,14 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
   term.onRender = () => {};
   term.registerLinkProvider = () => {};
   const files = {}, calls = [], urls = new Set();
+  const nvim = { answer: () => [] }; // what the nvims in the window say to { owner, cell, known }
+  const listeners = {};
   let blobs = 0;
   const ctx = vm.createContext({
     term, config, console, setTimeout, keyBindings: [], links: {}, katex: {}, isMac: true,
     cellSize: () => [8, 20], katexFonts: new Promise(() => {}), setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0, performance: { now: () => 0 }, window: { addEventListener() {} },
-    document: { createElement: el, hidden: false, addEventListener() {}, body: el() },
+    document: { createElement: el, hidden: false, body: el(), addEventListener: (type, f) => { listeners[type] = f; } },
     Blob: class { constructor([data], { type = '' } = {}) { this.data = data; this.type = type; } },
     URL: {
       createObjectURL: (b) => { const u = `blob:${++blobs}`; urls.add(u); urls[u] = b; return u; },
@@ -52,6 +54,12 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
     invoke: async (cmd, args) => {
       calls.push([cmd, args]);
       const file = files[args?.id];
+      if (cmd === 'nvim_images') { return nvim.answer(JSON.parse(args.args)); }
+      if (cmd === 'image_register') {
+        const id = Object.keys(files).find((k) => files[k].path === args.path);
+        if (!id) { throw new Error('not an image'); }
+        return id;
+      }
       if (!cmd.startsWith('image_')) { return ''; }
       if (!file) { throw new Error('not registered'); }
       return cmd === 'image_mtime' ? file.mtime : Object.assign(new Uint8Array(file.bytes ?? [137]).buffer, { file: { ...file } });
@@ -61,7 +69,9 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
   const run = (code) => vm.runInContext(code, ctx);
   const settle = () => new Promise((r) => setTimeout(r, 5));
   return {
-    run, files, calls, urls, settle,
+    run, files, calls, urls, settle, nvim,
+    visibilityChanged: () => listeners.visibilitychange(),
+    count: (cmd) => calls.filter(([c]) => c === cmd).length,
     write: (s) => new Promise((r) => term.write(s, r)),
     runs: () => clone(run('findImageRuns()')),
     // drawn boxes, as on screen: position and size in cells, the image's offset in rows
@@ -183,6 +193,154 @@ test('a reload shows the new image and frees the old one', async () => {
   await p.run(`loadImage('${ID}')`);
   assert.deepEqual(p.drawn().map((d) => d.src), ['blob:2']);
   assert.deepEqual([...p.urls], ['blob:2']);
+});
+
+// ---- nvim ----
+const linking = (...paths) => () => [JSON.stringify({ paths })];
+
+test('nvim: a linked image is registered, loaded, and told to nvim right away', async () => {
+  const p = await page();
+  p.files[ID] = { path: '/n/a.png', mtime: 1, w: 400, h: 200 };
+  const told = [];
+  p.nvim.answer = (args) => { told.push(args); return linking('/n/a.png')(); };
+  await p.run('pollNvim()');
+  assert.deepEqual(told.map((t) => t.known), [{}, { '/n/a.png': { id: ID, w: 400, h: 200 } }]);
+  assert.deepEqual(told[0].cell, [8, 20]);
+  assert.ok(told[0].owner && told[0].owner === told[1].owner);
+  await p.run('pollNvim()');
+  assert.equal(told.length, 3); // nothing new: one call
+  assert.equal(p.count('image_register'), 1);
+});
+
+test('nvim: images of several nvims in one window', async () => {
+  const p = await page();
+  p.files[ID] = { path: '/n/a.png', mtime: 1, w: 8, h: 20 };
+  p.files[ID2] = { path: '/m/b.png', mtime: 1, w: 8, h: 20 };
+  let known;
+  p.nvim.answer = (args) => { known = args.known; return ['/n/a.png', '/m/b.png'].flatMap((f) => linking(f)()); };
+  await p.run('pollNvim()');
+  assert.deepEqual(Object.keys(known).sort(), ['/m/b.png', '/n/a.png']);
+});
+
+test('nvim: an answer that makes no sense is skipped', async () => {
+  const p = await page();
+  p.files[ID] = { path: '/n/a.png', mtime: 1, w: 8, h: 20 };
+  p.nvim.answer = () => ['', 'E5108: no', '{}', '{"paths": [7]}', ...linking('/n/a.png')()];
+  await p.run('pollNvim()');
+  assert.equal(p.run('imageCache').get(ID).w, 8);
+});
+
+test('nvim: nvimImages false never asks', async () => {
+  const p = await page({ config: { nvimImages: false } });
+  await p.run('pollNvim()');
+  assert.equal(p.count('nvim_images'), 0);
+});
+
+// WebKit slows the timers of a hidden page, so its rows have to last longer than 5 s: they'd come and go otherwise.
+test('nvim: a hidden window asks less often, and has its rows kept for a minute', async () => {
+  const p = await page();
+  const expires = [];
+  p.nvim.answer = (args) => { expires.push(args.expire); return []; };
+  const ticks = async (n) => { for (let i = 0; i < n; i++) { await p.run('pollTick()'); } };
+  await ticks(3);
+  p.run('document.hidden = true');
+  await ticks(6);
+  assert.deepEqual(expires, [5000, 5000, 5000, 60000, 60000]);
+});
+
+test('nvim: hiding or showing the window tells nvim at once, not at the next tick', async () => {
+  const p = await page();
+  const expires = [];
+  p.nvim.answer = (args) => { expires.push(args.expire); return []; };
+  p.run('document.hidden = true');
+  await p.visibilityChanged();
+  p.run('document.hidden = false');
+  await p.visibilityChanged();
+  assert.deepEqual(expires, [60000, 5000]);
+});
+
+test('nvim: an image that was deleted loses its rows, and gets them back with the file', async () => {
+  const p = await page();
+  const file = { path: '/n/a.png', mtime: 1, w: 8, h: 20 };
+  p.files[ID] = file;
+  let known;
+  p.nvim.answer = (args) => { known = args.known; return linking('/n/a.png')(); };
+  await p.run('pollNvim()');
+  delete p.files[ID];
+  await p.run('pollNvim()');
+  assert.deepEqual(known, {});
+  p.files[ID] = file;
+  await p.run('pollNvim()');
+  assert.deepEqual(known, { '/n/a.png': { id: ID, w: 8, h: 20 } });
+});
+
+test('nvim: not asked again while a call is still running', async () => {
+  const p = await page();
+  let answer;
+  p.nvim.answer = () => new Promise((r) => { answer = r; });
+  const first = p.run('pollNvim()');
+  await p.run('pollNvim()');
+  assert.equal(p.count('nvim_images'), 1);
+  answer([]);
+  await first;
+  p.nvim.answer = () => [];
+  await p.run('pollNvim()');
+  assert.equal(p.count('nvim_images'), 2);
+});
+
+test('nvim: a missing image is looked for again, and shown once it exists', async () => {
+  const p = await page();
+  let known;
+  p.nvim.answer = (args) => { known = args.known; return linking('/n/plot.png')(); };
+  await p.run('pollNvim()');
+  assert.deepEqual(known, {});
+  p.files[ID] = { path: '/n/plot.png', mtime: 1, w: 8, h: 20 };
+  await p.run('pollNvim()');
+  assert.deepEqual(known, { '/n/plot.png': { id: ID, w: 8, h: 20 } });
+});
+
+test('nvim: a file that cannot be decoded is not read again until it changes', async () => {
+  const p = await page();
+  p.files[ID] = { path: '/n/a.png', mtime: 1, w: 0 };
+  let known;
+  p.nvim.answer = (args) => { known = args.known; return linking('/n/a.png')(); };
+  await p.run('pollNvim()');
+  await p.run('pollNvim()');
+  assert.deepEqual(known, {});
+  assert.equal(p.count('image_read'), 1);
+  p.files[ID] = { path: '/n/a.png', mtime: 2, w: 8, h: 20 };
+  await p.run('pollNvim()');
+  assert.deepEqual(known, { '/n/a.png': { id: ID, w: 8, h: 20 } });
+});
+
+test('nvim: a plot being rewritten keeps its last good version until the new one is whole', async () => {
+  const p = await page();
+  p.files[ID] = { path: '/n/a.png', mtime: 1, w: 400, h: 200 };
+  let known;
+  p.nvim.answer = (args) => { known = args.known; return linking('/n/a.png')(); };
+  await p.run('pollNvim()');
+  const { url } = clone(p.run('imageCache').get(ID));
+  p.files[ID] = { path: '/n/a.png', mtime: 2, w: 0 };
+  await p.run('pollNvim()');
+  assert.deepEqual(known, { '/n/a.png': { id: ID, w: 400, h: 200 } });
+  assert.equal(p.run('imageCache').get(ID).url, url);
+  assert.ok(p.urls.has(url));
+  p.files[ID] = { path: '/n/a.png', mtime: 3, w: 80, h: 20 };
+  await p.run('pollNvim()');
+  assert.deepEqual(known, { '/n/a.png': { id: ID, w: 80, h: 20 } });
+});
+
+test('an image printed in the shell is reloaded when its file changes', async () => {
+  const p = await page({ config: { nvimImages: false } });
+  p.files[ID] = { mtime: 1, w: 320, h: 20 };
+  await p.write(at(0, 0, mark(ID, 1, 1, 40)));
+  p.run('placeImages()');
+  await p.settle();
+  await p.run('pollImages()');
+  assert.equal(p.count('image_read'), 1);
+  p.files[ID] = { mtime: 2, w: 320, h: 20 };
+  await p.run('pollImages()');
+  assert.equal(p.count('image_read'), 2);
 });
 
 // ---- bin/mathterm-img ----
