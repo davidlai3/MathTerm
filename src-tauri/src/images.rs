@@ -1,9 +1,14 @@
 //! Images (ui/images.js): files registered under a short id, which is all that screen text can name.
+use crate::{run, tmux, Session};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::os::unix::fs::PermissionsExt;
+use std::io::Read;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, SystemTime};
-use tauri::ipc::Response;
+use tauri::{ipc::Response, State, WebviewWindow};
 
 const EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 const MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -90,6 +95,151 @@ pub fn image_mtime(id: String) -> Result<u64, String> {
     crate::mtime_ms(&resolve(&dir(), &id)?)
 }
 
+// ---- nvim ----
+// Every nvim listens on a socket, `nvim.<pid>.0` in its run directory. ui/nvim-images.lua is run in each nvim shown in the
+// window, through `nvim --server <socket> --remote-expr`: nothing to install or set up in nvim or tmux.
+
+/// (pid, socket) of every nvim of this user: `<dir>/nvim.<pid>.0` ($XDG_RUNTIME_DIR), or `<dir>/nvim.<user>/<random>/...`.
+fn nvim_sockets(run_dirs: &[PathBuf]) -> Vec<(u32, PathBuf)> {
+    fn entries(dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+        let list = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        list.map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+    }
+    let mut found = Vec::new();
+    for dir in run_dirs {
+        let nested = entries(dir).filter(|(name, _)| name.starts_with("nvim.")).flat_map(|(_, d)| entries(&d)).map(|(_, d)| d);
+        for d in std::iter::once(dir.clone()).chain(nested) {
+            for (name, path) in entries(&d) {
+                let pid = name.strip_prefix("nvim.").and_then(|n| n.strip_suffix(".0")).and_then(|n| n.parse().ok());
+                let is_socket = || std::fs::metadata(&path).is_ok_and(|m| m.file_type().is_socket());
+                if let (Some(pid), true) = (pid, is_socket()) {
+                    found.push((pid, path));
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// `root` and every process below it, from (pid, parent) pairs.
+fn descendants(table: &[(u32, u32)], root: u32) -> Vec<u32> {
+    let mut found = vec![root];
+    let mut at = 0;
+    while at < found.len() {
+        for (pid, parent) in table {
+            if *parent == found[at] && !found.contains(pid) {
+                found.push(*pid);
+            }
+        }
+        at += 1;
+    }
+    found
+}
+
+/// The shells in every window of the tmux session that a client among `pids` shows. Hidden windows too: an nvim there
+/// would drop its rows, and show the note jumping when you switch back.
+/// ponytail: tmux's default server only (not `-L` / `-S`), like `foreground`.
+fn tmux_shells(pids: &[u32]) -> Vec<u32> {
+    let shells = || {
+        let clients = tmux(&["list-clients", "-F", "#{client_pid} #{session_id}"])?;
+        let session = clients.lines().find_map(|l| {
+            let (pid, session) = l.split_once(' ')?;
+            pids.contains(&pid.parse().ok()?).then_some(session)
+        })?;
+        let panes = tmux(&["list-panes", "-s", "-t", session, "-F", "#{pane_pid}"])?;
+        Some(panes.lines().filter_map(|l| l.parse().ok()).collect())
+    };
+    shells().unwrap_or_default()
+}
+
+/// The program a process runs. The nvim on PATH may be another one, or none: launched from the Dock, PATH is minimal.
+fn executable(pid: u32) -> Option<PathBuf> {
+    static KNOWN: Mutex<Option<HashMap<u32, PathBuf>>> = Mutex::new(None);
+    if let Some(exe) = KNOWN.lock().unwrap().get_or_insert_default().get(&pid) {
+        return Some(exe.clone());
+    }
+    let exe = if cfg!(target_os = "macos") {
+        // its first mapped file
+        let files = run("lsof", &["-a", "-p", &pid.to_string(), "-d", "txt", "-Fn"])?;
+        PathBuf::from(files.lines().find_map(|l| l.strip_prefix('n'))?)
+    } else {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()?
+    };
+    KNOWN.lock().unwrap().get_or_insert_default().insert(pid, exe.clone());
+    Some(exe)
+}
+
+/// Runs nvim-images.lua in the nvim listening on `socket`; its answer, or None if it gave none within a second. (At a
+/// "Press ENTER" prompt nvim doesn't answer, and drops the call once we're gone.)
+fn call_nvim(exe: &Path, socket: &Path, args: &str) -> Option<String> {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let script = include_str!("../../ui/nvim-images.lua");
+    let expr = format!("luaeval('assert(load(_A[1]))(vim.json.decode(_A[2]))', [{}, {}])", quote(script), quote(args));
+    let mut child = Command::new(exe)
+        .arg("--server")
+        .arg(socket)
+        .args(["--remote-expr", &expr])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (done, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = done.send(stdout.read_to_string(&mut text).map(|_| text));
+    });
+    let answer = answer.recv_timeout(Duration::from_secs(1));
+    if answer.is_err() {
+        let _ = child.kill();
+    }
+    let ok = child.wait().is_ok_and(|status| status.success());
+    answer.ok()?.ok().filter(|_| ok)
+}
+
+/// The answers of all nvims below the processes `roots`, in tmux too.
+fn ask_nvims(roots: &[u32], run_dirs: &[PathBuf], args: &str) -> Vec<String> {
+    let sockets = nvim_sockets(run_dirs);
+    if sockets.is_empty() {
+        return Vec::new(); // asked every second: without an nvim there's no need for ps
+    }
+    let ps = run("ps", &["-axo", "pid=,ppid="]).unwrap_or_default();
+    let table: Vec<(u32, u32)> = ps
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace().map(|n| n.parse().ok());
+            Some((f.next()??, f.next()??))
+        })
+        .collect();
+    let below = |roots: &[u32]| roots.iter().flat_map(|r| descendants(&table, *r)).collect::<Vec<_>>();
+    let mut shown = below(roots);
+    shown.extend(below(&tmux_shells(&shown)));
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = sockets
+            .iter()
+            .filter(|(pid, _)| shown.contains(pid))
+            .map(|(pid, socket)| scope.spawn(move || call_nvim(&executable(*pid)?, socket, args)))
+            .collect();
+        calls.into_iter().filter_map(|c| c.join().ok().flatten()).collect()
+    })
+}
+
+/// Runs nvim-images.lua in every nvim of this window. `args` and the answers are JSON, passed through as they are.
+#[tauri::command(async)]
+pub fn nvim_images(window: WebviewWindow, session: State<Session>, args: String) -> Vec<String> {
+    let shell = session.0.lock().unwrap().get(window.label()).and_then(|p| p.pid);
+    let Some(shell) = shell else {
+        return Vec::new();
+    };
+    let env = ["XDG_RUNTIME_DIR", "TMPDIR"].iter().filter_map(std::env::var_os).map(PathBuf::from);
+    let mut run_dirs: Vec<PathBuf> = env.chain([PathBuf::from("/tmp")]).collect();
+    run_dirs.dedup();
+    ask_nvims(&[shell], &run_dirs, &args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +311,98 @@ mod tests {
         prune(&d, day * 30);
         assert!(!d.join("0000000a").exists());
         assert!(d.join("0000000b").exists());
+    }
+
+    #[test]
+    fn descendants_of_the_shell() {
+        let table = [(1, 0), (10, 1), (11, 10), (12, 11), (20, 1), (21, 20)];
+        let mut found = descendants(&table, 10);
+        found.sort();
+        assert_eq!(found, [10, 11, 12]);
+        assert_eq!(descendants(&table, 99), [99]);
+        // ps isn't a snapshot: a reused pid can make a loop
+        assert_eq!(descendants(&[(10, 12), (12, 10)], 10).len(), 2);
+    }
+
+    #[test]
+    fn nvim_sockets_are_found_in_both_layouts() {
+        use std::os::unix::net::UnixListener;
+        let d = std::env::temp_dir().join(format!("mtsock{}", std::process::id())); // short: socket paths are limited
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("tmp/nvim.me/Ab12")).unwrap();
+        fs::create_dir_all(d.join("run")).unwrap();
+        let (a, b) = (d.join("tmp/nvim.me/Ab12/nvim.123.0"), d.join("run/nvim.45.0"));
+        let _open = (UnixListener::bind(&a).unwrap(), UnixListener::bind(&b).unwrap());
+        fs::write(d.join("run/nvim.67.0"), b"not a socket").unwrap();
+        fs::write(d.join("run/nvim.log"), b"").unwrap();
+        let mut found = nvim_sockets(&[d.join("tmp"), d.join("run"), d.join("missing")]);
+        found.sort();
+        assert_eq!(found, [(45, b), (123, a)]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A program standing in for nvim: writes its pid to `<dir>/pid`, then runs `then`.
+    fn stand_in(name: &str, then: &str) -> (PathBuf, PathBuf) {
+        let d = setup(name);
+        let exe = d.join("nvim");
+        fs::write(&exe, format!("#!/bin/sh\necho $$ > '{}'\n{then}\n", d.join("pid").display())).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        (d, exe)
+    }
+
+    #[test]
+    fn an_nvim_that_does_not_answer_is_given_up_on() {
+        let (d, exe) = stand_in("hang", "exec sleep 5");
+        let start = std::time::Instant::now();
+        assert_eq!(call_nvim(&exe, Path::new("/x"), "{}"), None);
+        assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+        let pid = fs::read_to_string(d.join("pid")).unwrap();
+        let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).status().unwrap();
+        assert!(!alive.success(), "still running");
+    }
+
+    #[test]
+    fn a_failed_call_is_no_answer() {
+        assert_eq!(call_nvim(&stand_in("fail", "echo oops; exit 1").1, Path::new("/x"), "{}"), None);
+        assert_eq!(call_nvim(Path::new("/no/such/nvim"), Path::new("/x"), "{}"), None);
+    }
+
+    #[test]
+    fn an_answer_longer_than_a_pipe_holds_comes_through() {
+        let answer = call_nvim(&stand_in("long", "head -c 200000 /dev/zero | tr '\\0' x").1, Path::new("/x"), "{}");
+        assert_eq!(answer.map(|a| a.len()), Some(200_000));
+    }
+
+    /// The real thing, where there is an nvim: found below a shell of ours, asked, answers.
+    #[test]
+    fn a_running_nvim_is_found_and_answers() {
+        if std::process::Command::new("nvim").arg("--version").output().is_err() {
+            return; // CI has none
+        }
+        let d = fs::canonicalize(setup("real")).unwrap();
+        fs::write(d.join("it's.md"), b"![a](a.png)\n").unwrap();
+        // `; true` keeps the shell as nvim's parent. The run directory has to be short, and ours only.
+        let run = PathBuf::from(format!("/tmp/mtrun{}", std::process::id()));
+        fs::create_dir_all(&run).unwrap();
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", "nvim --clean --headless \"it's.md\"; true"])
+            .current_dir(&d)
+            .env("XDG_RUNTIME_DIR", &run)
+            .spawn()
+            .unwrap();
+        let args = r#"{"owner":"t","cell":[8,20],"known":{}}"#;
+        let answers = (0..50).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            Some(ask_nvims(&[shell.id()], &[run.clone()], args)).filter(|a| !a.is_empty())
+        });
+        let elsewhere = ask_nvims(&[u32::MAX], &[run.clone()], args);
+        for (pid, _) in nvim_sockets(&[run.clone()]) {
+            let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+        }
+        let _ = shell.wait();
+        let _ = fs::remove_dir_all(&run);
+        let want = format!(r#"{{"paths": ["{}"]}}"#, d.join("a.png").display());
+        assert_eq!(answers, Some(vec![want]));
+        assert!(elsewhere.is_empty(), "an nvim of another window was asked");
     }
 }
