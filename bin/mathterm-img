@@ -8,9 +8,11 @@ shopt -s extglob
   exit 1
 }
 (( $(wc -c < "$1") <= 50 * 1024 * 1024 )) || { echo "mathterm-img: larger than 50 MB: $1" >&2; exit 1; }
-file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+file=$(CDPATH= cd -- "$(dirname "$1")" && pwd -P)/$(basename "$1")
 
-read -r term_rows term_cols < <(stty size <&1 2>/dev/null || echo 24 80)
+exec 3>&1 # the terminal: inside the substitution, 1 is the pipe to `read`
+read -r term_rows term_cols < <(stty size <&3 2>/dev/null)
+(( ${term_rows:-0} > 0 && ${term_cols:-0} > 0 )) || { term_rows=24; term_cols=80; }
 # Pixel size: the last "W x H" `file` reports (a JPEG's density, 72x72, comes before it)
 size=${MATHTERM_IMG_SIZE:-$(file -b "$file" | grep -oE '[0-9]+ ?x ?[0-9]+' | tail -1 | tr -d ' ')}
 max=$(( term_rows / 2 > 0 ? term_rows / 2 : 1 ))

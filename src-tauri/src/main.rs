@@ -254,7 +254,9 @@ pub(crate) fn run(cmd: &str, args: &[&str]) -> Option<String> {
 /// Output of a tmux command, asked of the default server.
 pub(crate) fn tmux(args: &[&str]) -> Option<String> {
     // Launched from the Dock, PATH is only /usr/bin:/bin:..., so try Homebrew's locations too.
-    ["tmux", "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].iter().find_map(|t| run(t, args))
+    // Nor is there a LANG then: without -u tmux writes `_` for anything but ASCII.
+    let args = [&["-u"], args].concat();
+    ["tmux", "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].iter().find_map(|t| run(t, &args))
 }
 
 /// Command line of the foreground process in the active pane of the tmux client on `client_tty`.

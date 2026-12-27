@@ -81,6 +81,8 @@ The feature is in (see [changelog.md](changelog.md)). Left:
   through `--remote-expr`: it would take speaking msgpack-RPC on the socket.
 - A new link's image takes up to a second to show: polling. Each poll starts `ps`, tmux and one `nvim` per nvim (20-30 ms in
   all), only while an nvim is running. An RPC connection would fix that too.
+- After running the same `:colorscheme` again, the markers' color is lost: another terminal attached to that tmux session
+  shows them as text (mathterm draws over them).
 - ssh; nvim in a tmux started with `-L` / `-S`; links in the middle of a line; `![[wiki]]` links.
 - `imgcat`, sixel and kitty graphics: `@xterm/addon-image` covers the first two (see
   [gap-analysis/1-protocols.md](gap-analysis/1-protocols.md)).

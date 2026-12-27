@@ -3,7 +3,7 @@ use crate::{run, tmux, Session};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex};
@@ -96,10 +96,21 @@ pub fn image_mtime(id: String) -> Result<u64, String> {
 }
 
 // ---- nvim ----
-// Every nvim listens on a socket, `nvim.<pid>.0` in its run directory. ui/nvim-images.lua is run in each nvim shown in the
+// Every nvim listens on a socket, `nvim.<pid>.0` in its run directory (or `<NVIM_APPNAME>.<pid>.0`). ui/nvim-images.lua is run in each nvim shown in the
 // window, through `nvim --server <socket> --remote-expr`: nothing to install or set up in nvim or tmux.
 
+/// Whether a file (a link itself, not where it leads) belongs to this user.
+fn ours(path: &Path) -> bool {
+    extern "C" {
+        fn getuid() -> u32;
+    }
+    // SAFETY: takes nothing and can't fail.
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.uid() == unsafe { getuid() })
+}
+
 /// (pid, socket) of every nvim of this user: `<dir>/nvim.<pid>.0` ($XDG_RUNTIME_DIR), or `<dir>/nvim.<user>/<random>/...`.
+/// Everything below `dir` has to be ours: the server at the other end can run commands in the nvim we connect with, and in
+/// /tmp anyone can put a socket with the right name.
 fn nvim_sockets(run_dirs: &[PathBuf]) -> Vec<(u32, PathBuf)> {
     fn entries(dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
         let list = std::fs::read_dir(dir).into_iter().flatten().flatten();
@@ -107,12 +118,16 @@ fn nvim_sockets(run_dirs: &[PathBuf]) -> Vec<(u32, PathBuf)> {
     }
     let mut found = Vec::new();
     for dir in run_dirs {
-        let nested = entries(dir).filter(|(name, _)| name.starts_with("nvim.")).flat_map(|(_, d)| entries(&d)).map(|(_, d)| d);
+        let nested = entries(dir)
+            .filter(|(name, d)| name.starts_with("nvim.") && ours(d))
+            .flat_map(|(_, d)| entries(&d))
+            .map(|(_, d)| d)
+            .filter(|d| ours(d));
         for d in std::iter::once(dir.clone()).chain(nested) {
             for (name, path) in entries(&d) {
-                let pid = name.strip_prefix("nvim.").and_then(|n| n.strip_suffix(".0")).and_then(|n| n.parse().ok());
-                let is_socket = || std::fs::metadata(&path).is_ok_and(|m| m.file_type().is_socket());
-                if let (Some(pid), true) = (pid, is_socket()) {
+                let pid = name.strip_suffix(".0").and_then(|n| n.rsplit_once('.')).and_then(|(_, pid)| pid.parse().ok());
+                let is_socket = || std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket());
+                if let (Some(pid), true) = (pid, is_socket() && ours(&path)) {
                     found.push((pid, path));
                 }
             }
@@ -165,20 +180,26 @@ fn tmux_shells(pids: &[u32]) -> Vec<u32> {
     panes.unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect()
 }
 
-/// The program a process runs. The nvim on PATH may be another one, or none: launched from the Dock, PATH is minimal.
-fn executable(pid: u32) -> Option<PathBuf> {
-    static KNOWN: Mutex<Option<HashMap<u32, PathBuf>>> = Mutex::new(None);
-    if let Some(exe) = KNOWN.lock().unwrap().get_or_insert_default().get(&pid) {
+/// A file of a process: `cwd`, its current folder, or `txt`, the program it runs.
+fn process_file(pid: u32, which: &str) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        // `env`: launched from Finder there's no LANG, and lsof then writes \xc3\xa9 for an é
+        let files = run("env", &["LC_ALL=en_US.UTF-8", "lsof", "-a", "-p", &pid.to_string(), "-d", which, "-Fn"])?;
+        files.lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from) // of `txt`, the first is the program
+    } else {
+        std::fs::read_link(format!("/proc/{pid}/{}", if which == "txt" { "exe" } else { which })).ok()
+    }
+}
+
+/// The nvim behind a socket. The one on PATH may be another, or none: launched from the Dock, PATH is minimal.
+/// A killed nvim leaves its socket, and its pid can be some other program's by now: that one is never run.
+fn nvim_program(pid: u32, socket: &Path) -> Option<PathBuf> {
+    static KNOWN: Mutex<Option<HashMap<PathBuf, PathBuf>>> = Mutex::new(None);
+    if let Some(exe) = KNOWN.lock().unwrap().get_or_insert_default().get(socket) {
         return Some(exe.clone());
     }
-    let exe = if cfg!(target_os = "macos") {
-        // its first mapped file
-        let files = run("lsof", &["-a", "-p", &pid.to_string(), "-d", "txt", "-Fn"])?;
-        PathBuf::from(files.lines().find_map(|l| l.strip_prefix('n'))?)
-    } else {
-        std::fs::read_link(format!("/proc/{pid}/exe")).ok()?
-    };
-    KNOWN.lock().unwrap().get_or_insert_default().insert(pid, exe.clone());
+    let exe = process_file(pid, "txt").filter(|exe| exe.file_name().is_some_and(|n| n.to_string_lossy().contains("nvim")))?;
+    KNOWN.lock().unwrap().get_or_insert_default().insert(socket.to_path_buf(), exe.clone());
     Some(exe)
 }
 
@@ -225,7 +246,7 @@ fn ask_nvims(roots: &[u32], run_dirs: &[PathBuf], args: &str) -> Vec<String> {
         let calls: Vec<_> = sockets
             .iter()
             .filter(|(pid, _)| shown.contains(pid))
-            .map(|(pid, socket)| scope.spawn(move || call_nvim(&executable(*pid)?, socket, args)))
+            .map(|(pid, socket)| scope.spawn(move || call_nvim(&nvim_program(*pid, socket)?, socket, args)))
             .collect();
         calls.into_iter().filter_map(|c| c.join().ok().flatten()).collect()
     })
@@ -263,16 +284,6 @@ fn pane_at(list: &str, col: u16, row: u16) -> Option<PathBuf> {
     })
 }
 
-/// A process's current folder.
-fn folder(pid: u32) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        let files = run("lsof", &["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])?;
-        files.lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from)
-    } else {
-        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-    }
-}
-
 /// The file a link names: `%20` and the like only count when there's no file by the name as written.
 fn preview_path(path: &str, from: &Path, home: &Path) -> PathBuf {
     let absolute = |p: &str| match p.strip_prefix("~/") {
@@ -304,7 +315,7 @@ pub fn image_open(window: WebviewWindow, session: State<Session>, path: String, 
     let tmux_session = shell.and_then(|pid| tmux_session(&descendants(&process_table(), pid)));
     let from = match tmux_session {
         Some(s) => tmux(&["list-panes", "-t", &s, "-F", PANES]).and_then(|list| pane_at(&list, col, row)),
-        None => front.and_then(|pid| folder(pid as u32)),
+        None => front.and_then(|pid| process_file(pid as u32, "cwd")),
     };
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let file = preview_path(&path, &from.unwrap_or_else(|| home.clone()), &home);
@@ -422,7 +433,18 @@ mod tests {
     #[test]
     fn the_folder_of_a_process() {
         let here = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
-        assert_eq!(folder(std::process::id()), Some(here));
+        assert_eq!(process_file(std::process::id(), "cwd"), Some(here));
+    }
+
+    #[test]
+    fn a_folder_with_an_accent() {
+        let d = fs::canonicalize(setup("accent")).unwrap().join("été");
+        fs::create_dir_all(&d).unwrap();
+        let mut child = Command::new("sleep").arg("5").current_dir(&d).spawn().unwrap();
+        let found = process_file(child.id(), "cwd");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(found, Some(d));
     }
 
     #[test]
@@ -438,19 +460,38 @@ mod tests {
 
     #[test]
     fn nvim_sockets_are_found_in_both_layouts() {
-        use std::os::unix::net::UnixListener;
+        use std::os::unix::{fs::symlink, net::UnixListener};
         let d = std::env::temp_dir().join(format!("mtsock{}", std::process::id())); // short: socket paths are limited
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("tmp/nvim.me/Ab12")).unwrap();
         fs::create_dir_all(d.join("run")).unwrap();
         let (a, b) = (d.join("tmp/nvim.me/Ab12/nvim.123.0"), d.join("run/nvim.45.0"));
         let _open = (UnixListener::bind(&a).unwrap(), UnixListener::bind(&b).unwrap());
+        let named = d.join("tmp/nvim.me/Ab12/lazyvim.77.0"); // NVIM_APPNAME=lazyvim
+        let _named = UnixListener::bind(&named).unwrap();
         fs::write(d.join("run/nvim.67.0"), b"not a socket").unwrap();
+        symlink(&a, d.join("run/nvim.68.0")).unwrap();
         fs::write(d.join("run/nvim.log"), b"").unwrap();
         let mut found = nvim_sockets(&[d.join("tmp"), d.join("run"), d.join("missing")]);
         found.sort();
-        assert_eq!(found, [(45, b), (123, a)]);
+        assert_eq!(found, [(45, b), (77, named), (123, a)]);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_our_own_files_are_trusted() {
+        let d = setup("mine");
+        assert!(ours(&d));
+        assert!(!ours(Path::new("/")), "root's");
+        std::os::unix::fs::symlink(&d, d.join("link")).unwrap();
+        assert!(ours(&d.join("link"))); // our link; whose folder it leads to is asked separately
+        assert!(!ours(&d.join("missing")));
+    }
+
+    #[test]
+    fn a_stale_socket_never_starts_another_program() {
+        // the pid of a socket left behind now belongs to this test
+        assert_eq!(nvim_program(std::process::id(), Path::new("/stale/nvim.1.0")), None);
     }
 
     /// A program standing in for nvim: writes its pid to `<dir>/pid`, then runs `then`.

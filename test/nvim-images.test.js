@@ -91,6 +91,16 @@ test('not shown: links in a sentence, on the web, or in a code block', { skip },
   assert.deepEqual(await n.paths(), [n.at('notes/b.png')]);
 });
 
+test('a path that is no UTF-8 does not take the other images with it', { skip }, async () => {
+  const n = await nvim(Buffer.concat([Buffer.from('![a](caf%E9.png)\n![a]('), Buffer.from([0xe9]), Buffer.from('.png)\n![a](good.png)\n')]));
+  assert.deepEqual((await n.paths()).filter((p) => p.endsWith('good.png')), [n.at('notes/good.png')]);
+});
+
+test('code on one line between triple backticks does not open a block', { skip }, async () => {
+  const n = await nvim('```code```\n![a](a.png)\n``` ` ```\n![a](b.png)\n');
+  assert.deepEqual(await n.paths(), [n.at('notes/a.png'), n.at('notes/b.png')]);
+});
+
 test('only in markdown', { skip }, async () => {
   const n = await nvim('![a](a.png)\n', { name: 'note.txt' });
   assert.deepEqual(await n.paths(), []);

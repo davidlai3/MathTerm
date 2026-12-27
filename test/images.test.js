@@ -38,6 +38,7 @@ async function page({ cols = 60, rows = 12, config = {} } = {}) {
     cellSize: () => [8, 20], katexFonts: new Promise(() => {}), setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0, performance: { now: () => 0 }, window: { addEventListener() {} },
     document: { createElement: el, hidden: false, body, addEventListener: (type, f) => { listeners[type] = f; } },
+    TextDecoder,
     Blob: class { constructor([data], { type = '' } = {}) { this.data = data; this.type = type; } },
     URL: {
       createObjectURL: (b) => { const u = `blob:${++blobs}`; urls.add(u); urls[u] = b; return u; },
@@ -124,6 +125,20 @@ test('a marker cut by something over it: that row is not drawn', async () => {
   assert.deepEqual((await p.runs()).map((r) => [r.y, r.row, r.n]), [[2, 1, 1]]);
 });
 
+test('a menu over an image hides its rows where the menu is blank, too', async () => {
+  const p = await page();
+  const menu = (y, s) => `${at(y, 34, '')}\x1b[48;5;236m${s}\x1b[0m`;
+  await p.write([0, 1, 2, 3].map((r) => at(r, 0, mark(ID, r + 1, 4, 50))).join('')
+    + menu(1, 'doc     ') + menu(2, '        '));
+  assert.deepEqual((await p.runs()).map((r) => [r.y, r.n]), [[0, 1], [3, 1]]);
+});
+
+test('an image on a colored background is drawn', async () => {
+  const p = await page();
+  await p.write(`\x1b[48;5;236m${at(0, 0, `${mark(ID, 1, 1, 50)}\x1b[K`)}`);
+  assert.equal((await p.runs()).length, 1);
+});
+
 test('panes: clipped at the edge, and text in the other pane does not hide a row', async () => {
   const p = await page();
   let s = '';
@@ -189,6 +204,53 @@ test('an SVG gets its type (WebKit only guesses bitmaps)', async () => {
   await p.run(`Promise.all([loadImage('${ID}'), loadImage('${ID2}')])`);
   const types = [...p.urls].map((u) => p.urls[u].type).sort();
   assert.deepEqual(types, ['', 'image/svg+xml']);
+});
+
+test('an SVG may start with a byte order mark or blank lines', async () => {
+  const p = await page();
+  p.files[ID] = { mtime: 1, w: 10, h: 10, bytes: [0xef, 0xbb, 0xbf, ...Buffer.from('<?xml version="1.0"?><svg/>')] };
+  p.files[ID2] = { mtime: 1, w: 10, h: 10, bytes: [...Buffer.from('\n  <svg/>')] };
+  await p.run(`Promise.all([loadImage('${ID}'), loadImage('${ID2}')])`);
+  assert.deepEqual([...p.urls].map((u) => p.urls[u].type), ['image/svg+xml', 'image/svg+xml']);
+});
+
+// ---- memory ----
+test('an image that leaves the screen is freed, and loaded again when it returns', async () => {
+  const p = await page();
+  p.files[ID] = { mtime: 1, w: 320, h: 20 };
+  await p.write(at(0, 0, mark(ID, 1, 1, 40)));
+  p.run('placeImages()');
+  await p.settle();
+  await p.run('pollTick()');
+  assert.equal(p.urls.size, 1, 'on screen: kept');
+  await p.write('\x1b[2J');
+  p.run('placeImages()');
+  await p.run('pollTick()');
+  assert.equal(p.urls.size, 0);
+  await p.write(at(3, 0, mark(ID, 1, 1, 40)));
+  p.run('placeImages()');
+  await p.settle();
+  assert.deepEqual(p.drawn().map((d) => d.src), ['blob:2']);
+});
+
+test('nvim: images are freed when their note is closed, and known at once when it is opened again', async () => {
+  const p = await page();
+  p.files[ID] = { path: '/n/a.png', mtime: 1, w: 400, h: 200 };
+  p.nvim.answer = linking('/n/a.png');
+  await p.run('pollTick()');
+  assert.equal(p.urls.size, 1, 'linked: kept, on screen or not');
+  p.nvim.answer = linking();
+  await p.run('pollTick()');
+  await p.run('pollTick()');
+  assert.equal(p.urls.size, 0);
+  let known;
+  p.nvim.answer = (args) => { known = args.known; return linking('/n/a.png')(); };
+  await p.run('pollTick()');
+  assert.deepEqual(known, { '/n/a.png': { id: ID, w: 400, h: 200 } });
+  await p.write(at(0, 0, mark(ID, 1, 1, 50)));
+  p.run('placeImages()');
+  await p.settle();
+  assert.equal(p.drawn().length, 1);
 });
 
 test('a reload shows the new image and frees the old one', async () => {
@@ -328,12 +390,20 @@ test('nvim: a plot being rewritten keeps its last good version until the new one
   p.nvim.answer = (args) => { known = args.known; return linking('/n/a.png')(); };
   await p.run('pollNvim()');
   const { url } = clone(p.run('imageCache').get(ID));
-  p.files[ID] = { path: '/n/a.png', mtime: 2, w: 0 };
-  await p.run('pollNvim()');
-  assert.deepEqual(known, { '/n/a.png': { id: ID, w: 400, h: 200 } });
+  const old = { '/n/a.png': { id: ID, w: 400, h: 200 } };
+  // WebKit decodes half a PNG without complaint: only a file that has stopped changing is whole
+  for (const mtime of [2, 3, 4]) {
+    p.files[ID] = { path: '/n/a.png', mtime, w: 80, h: 20 };
+    await p.run('pollNvim()');
+    assert.deepEqual(known, old);
+  }
   assert.equal(p.run('imageCache').get(ID).url, url);
   assert.ok(p.urls.has(url));
-  p.files[ID] = { path: '/n/a.png', mtime: 3, w: 80, h: 20 };
+  await p.run('pollNvim()');
+  assert.deepEqual(known, { '/n/a.png': { id: ID, w: 80, h: 20 } });
+  // and one that can't be decoded at all leaves the last good version
+  p.files[ID] = { path: '/n/a.png', mtime: 5, w: 0 };
+  await p.run('pollNvim()');
   await p.run('pollNvim()');
   assert.deepEqual(known, { '/n/a.png': { id: ID, w: 80, h: 20 } });
 });
@@ -347,6 +417,7 @@ test('an image printed in the shell is reloaded when its file changes', async ()
   await p.run('pollImages()');
   assert.equal(p.count('image_read'), 1);
   p.files[ID] = { mtime: 2, w: 320, h: 20 };
+  await p.run('pollImages()');
   await p.run('pollImages()');
   assert.equal(p.count('image_read'), 2);
 });
@@ -452,6 +523,43 @@ test('script: shrunk to the terminal\'s width and half its height', () => {
   assert.equal(box('4000x1000'), '8x80');
   assert.equal(box('1800x1400'), '12x38');
   assert.equal(box('100x9000'), '12x1');
+});
+
+// In a terminal of its own size. python3 for the pty, as in pdf.test.js.
+const IN_PTY = `
+import fcntl, os, pty, struct, sys, termios
+rows, cols = int(sys.argv[1]), int(sys.argv[2])
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+    os.execv(sys.argv[3], sys.argv[3:])
+out = b''
+try:
+    while True:
+        b = os.read(fd, 4096)
+        if not b: break
+        out += b
+except OSError: pass
+os.waitpid(pid, 0)
+os.write(1, out)
+`;
+test('script: sized to the terminal it runs in', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mtimg-'));
+  const box = (rows, cols, size) => boxOf(spawnSync('python3', ['-c', IN_PTY, rows, cols, SCRIPT, PNG],
+    { env: { ...process.env, HOME: home, MATHTERM_IMG_SIZE: size }, encoding: 'utf8' }).stdout);
+  assert.equal(box(60, 200, '1600x400'), '20x200');
+  assert.equal(box(20, 45, '1600x400'), '5x45');
+  assert.equal(box(0, 0, '1600x400'), '8x80'); // a terminal that doesn't say
+});
+
+test('script: CDPATH does not get into the path', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mtimg-')));
+  fs.mkdirSync(path.join(home, 'img'));
+  fs.copyFileSync(PNG, path.join(home, 'img', 'a.png'));
+  const r = spawnSync(SCRIPT, ['img/a.png'], { cwd: home, env: { ...process.env, HOME: home, CDPATH: home }, encoding: 'utf8' });
+  const reg = path.join(home, '.cache/mathterm/img');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(path.join(reg, fs.readdirSync(reg)[0]), 'utf8'), `${path.join(home, 'img', 'a.png')}\n`);
 });
 
 test('script: a file whose size is not known still gets a box', () => {

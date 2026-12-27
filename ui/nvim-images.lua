@@ -37,6 +37,11 @@ local function set_highlight()
   end
 end
 
+-- JSON can't hold anything else: one such path would cost the note all its images.
+local function is_utf8(s)
+  return (pcall(vim.fn.json_encode, s))
+end
+
 -- The absolute path a line's image link names, if the line is nothing but that link.
 local function linked(line, dir)
   local path = line:match('^%s*!%[[^%]]*%](%b())%s*$')
@@ -54,9 +59,10 @@ local function linked(line, dir)
   end
   local as_written = absolute(path)
   if path:find('%%%x%x') and not vim.uv.fs_stat(as_written) then
-    return absolute(vim.uri_decode(path))
+    local decoded = vim.uri_decode(path)
+    as_written = is_utf8(decoded) and absolute(decoded) or as_written
   end
-  return as_written
+  return is_utf8(as_written) and as_written or nil
 end
 
 -- { { line (from 0), path } } for a buffer, outside fenced code.
@@ -74,7 +80,7 @@ local function links(buf)
       if ticks and ticks:sub(1, #fence) == fence and not rest:find('%S') then
         fence = nil
       end
-    elseif ticks then
+    elseif ticks and not (ticks:find('`') and rest:find('`')) then -- ```code``` on one line isn't a block
       fence = ticks
     else
       local path = linked(line, dir)

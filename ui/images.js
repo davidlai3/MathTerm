@@ -8,9 +8,19 @@
 
 const IMG_MARK = /\[mt-img ([0-9a-f]{8}) (\d{1,3})\/(\d{1,3})x(\d{1,4})\]/g;
 
+function sameBackground(line, from, to) {
+  const key = (cell) => (cell ? `${cell.getBgColorMode()} ${cell.getBgColor()} ${cell.isInverse()}` : '');
+  const first = key(line.getCell(from));
+  for (let x = from + 1; x < to; x++) {
+    if (key(line.getCell(x)) !== first) { return false; }
+  }
+  return true;
+}
+
 // Images on screen, as runs of consecutive rows: [{ id, x, y, row, n, rows, cols, clip }] in viewport cells. `row`: the
 // first row of the image that shows (from 0), `n`: how many, `clip`: the columns up to its pane's edge.
-// A row counts only if its marker is whole and the rest of its box is blank: a menu over an image hides those rows.
+// A row counts only if its marker is whole and the rest of its box is blank and of the same background: a menu over an
+// image hides those rows, the menu's own blank ones too.
 function findImageRuns() {
   const b = term.buffer.active, marked = [];
   for (let y = 0; y < term.rows; y++) {
@@ -29,6 +39,7 @@ function findImageRuns() {
         let i = end;
         while (i < text.length && text[i] === ' ') { i++; }
         if (i < text.length && col[i] < x + cols) { continue; }
+        if (!sameBackground(b.getLine(b.viewportY + y), x, Math.min(x + cols, xb))) { continue; }
         const found = { id: m[1], x, y, row: row - 1, n: 1, rows, cols, clip: Math.min(cols, xb - x) };
         const above = runs.find((r) => r.id === found.id && r.x === x && r.rows === rows && r.cols === cols
           && r.clip === found.clip && r.y + r.n === y && r.row + r.n === found.row);
@@ -40,17 +51,19 @@ function findImageRuns() {
 }
 
 // ---- files ----
-// id -> { url, w, h, mtime, failed, loading }. `url` stays the last version that could be decoded.
+// id -> { url, w, h, mtime, failed, loading, changing }. `url` stays the last version that could be decoded; null once
+// freed (releaseImages), with the size kept. `changing`: a newer mtime, seen once.
 const imageCache = new Map();
 
 // WebKit recognizes bitmaps by their bytes, but an SVG only by its type.
 function blobUrl(bytes) {
-  const svg = new Uint8Array(bytes)[0] === 0x3c; // <
+  const start = new TextDecoder().decode(new Uint8Array(bytes, 0, Math.min(64, bytes.byteLength))); // drops a BOM
+  const svg = start.trimStart().startsWith('<');
   return URL.createObjectURL(new Blob([bytes], svg ? { type: 'image/svg+xml' } : {}));
 }
 
 // (Re)load a registered image. On failure the entry keeps what it had, with `failed` set; `mtime` is that of the attempt,
-// so a file caught half-written is tried again once it changes.
+// so it's tried again once the file changes.
 function loadImage(id) {
   let entry = imageCache.get(id);
   if (!entry) {
@@ -94,7 +107,7 @@ function placeImages() {
   let used = 0;
   for (const r of runs) {
     const entry = imageCache.get(r.id);
-    if (!entry) { loadImage(r.id); }
+    if (!entry?.url && !entry?.failed) { loadImage(r.id); }
     if (!entry?.url) { continue; }
     let el = imageEls[used];
     if (!el) {
@@ -132,11 +145,16 @@ let askingNvim = false;
 async function refreshImage(id) {
   const entry = imageCache.get(id);
   const mtime = await invoke('image_mtime', { id }).catch(() => null);
-  if (!entry || (mtime !== null && mtime !== entry.mtime)) {
-    await loadImage(id);
-  } else {
+  if (entry && (mtime === null || mtime === entry.mtime)) {
     entry.mtime = mtime;
+    return;
   }
+  // With a good version to show, wait for a new one to be whole: WebKit draws half a PNG without complaint.
+  if (entry?.w && entry.mtime !== null && entry.changing !== mtime) {
+    entry.changing = mtime;
+    return;
+  }
+  await loadImage(id);
 }
 
 async function refreshLinked(path) {
@@ -153,7 +171,7 @@ function knownImages() {
   const known = {};
   for (const path of linkedPaths) {
     const id = imageIds.get(path), entry = imageCache.get(id);
-    if (entry?.url && entry.mtime !== null) { known[path] = { id, w: entry.w, h: entry.h }; }
+    if (entry?.w && entry.mtime !== null) { known[path] = { id, w: entry.w, h: entry.h }; }
   }
   return known;
 }
@@ -195,10 +213,22 @@ async function pollImages() {
   await Promise.all([...ids].map(refreshImage));
 }
 
+// Free the images that are neither linked in an open note nor on screen. placeImages loads them again when they're back.
+function releaseImages() {
+  const used = new Set([...linkedPaths.map((p) => imageIds.get(p)), ...findImageRuns().map((r) => r.id)]);
+  for (const [id, entry] of imageCache) {
+    if (entry.url && !entry.loading && !used.has(id)) {
+      URL.revokeObjectURL(entry.url);
+      entry.url = null;
+    }
+  }
+}
+
 let hiddenTicks = 0;
-function pollTick() {
-  if (document.hidden && ++hiddenTicks % 3) { return undefined; }
-  return Promise.all([pollNvim(), pollImages()]);
+async function pollTick() {
+  if (document.hidden && ++hiddenTicks % 3) { return; }
+  await Promise.all([pollNvim(), pollImages()]);
+  releaseImages();
 }
 setInterval(pollTick, 1000);
 document.addEventListener('visibilitychange', pollNvim); // the time the rows are kept changes

@@ -14,6 +14,9 @@ plugin). Design: `docs/superpowers/specs/2026-12-27-images-design.md`.
 - Found on the way: WebKit slows a hidden page's timers past 5 s, so the rows vanished and came back until calls from a
   hidden window asked for a minute. nvim 0.12 leaves removed virtual lines on screen if they were cut off by the window's
   bottom, so it's told to redraw.
+- From the review: only sockets owned by the user are used (nvim's server can run commands in a client that connects, and
+  anyone can put a socket in /tmp); images neither linked nor on screen are freed; a changed file is reloaded once it has
+  stopped changing for a second, since WebKit draws half a PNG without complaint.
 - Verified in the app on macOS with the user's nvim config, in a tmux split: PNG, JPEG, SVG, a missing file, half-scrolled
   images, a completion menu over one, an overwritten file, pane zoom, window switch. Cmd-click in an offscreen WebKit view
   only. Not tried: Linux.

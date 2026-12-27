@@ -46,7 +46,7 @@ filled in: click a field, type, Esc to get back to the terminal, Cmd-S (Ctrl-Shi
 - **In the shell:** `mathterm-img plot.png` prints one.
 - **Anywhere else** (`cat note.md`): Cmd-click an image link (Ctrl-click on Linux) to see it; Esc or a click closes it.
 
-PNG, JPEG, GIF, WebP and SVG. Local files only: images on the web aren't fetched, and it doesn't work over ssh.
+PNG, JPEG, GIF, WebP and SVG; nvim 0.10 or newer. Local files only: images on the web aren't fetched, and it doesn't work over ssh.
 
 ## Install
 
