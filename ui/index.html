@@ -33,6 +33,9 @@
             font: 12px -apple-system, sans-serif; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
     #find[hidden] { display: none; }
     #find input { width: 200px; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; }
+    .image-layer { z-index: 4; }
+    .image-layer > div { position: absolute; left: 0; top: 0; overflow: hidden; } /* placed by transform */
+    .image-layer img { display: block; object-fit: scale-down; object-position: left top; }
     .pdf-view { position: absolute; overflow: auto; z-index: 6; pointer-events: none; background: var(--bg); }
     .pdf-view[hidden] { display: none; }
     /* Only form fields take clicks; pdf.js's sections (links, popups) would otherwise catch them. */
@@ -57,5 +60,6 @@
   <script src="automath.js"></script>
   <script src="links.js"></script>
   <script src="pdf.js"></script>
+  <script src="images.js"></script>
 </body>
 </html>
