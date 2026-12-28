@@ -53,7 +53,7 @@ Works on any program's output (Claude Code, `cat`, nvim while editing). On by de
   and diffs are read on screen before they're approved. When upgrading KaTeX, the test that tries all its commands
   says whether a new one hides its arguments.
 - **Lost backslashes** (`unstrip`, `markBraces`): markdown escapes that Claude Code strips and nvim conceals are put back where
-  the LaTeX, or for `\{` the brace's color, shows they were there.
+  the LaTeX, or for `\{` the brace's color, shows they were there. The other way round, `\\{F\\}` is read as `\{F\}` (`singleEscapes`).
 - **Ignore list** (`autoDetectIgnore`, default `*.tex`, `*.sty`, `*.cls`): detection pauses while the
   foreground program's command line, or the window title, has an argument whose basename matches a glob.
   The terminal can't see which file an editor has open, so it asks: the Rust `foreground` command gets the

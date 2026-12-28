@@ -273,6 +273,7 @@ function katexHtml(tex, display) {
 // - `\{` -> `{`: after `\left`, `\bigl`... a bare brace isn't valid (`escapeDelims`). Elsewhere a group that isn't an
 //   argument and holds a list or a condition (`{1, \ldots, m}`, `{x : x > 0}`) is a set (`escapeSets`). Others
 //   (`{x_n}`) only by their color, see markBraces.
+// The opposite, a backslash too many, is written for markdown that eats one: `singleEscapes`.
 // The others (`\,` elsewhere, `\;`, `\|`) can't be told apart from real text.
 const ROWS_ENV = /\\begin\{((?:[pbBvV]?|small)matrix|cases|aligned|alignedat|align\*?|array|gathered|gather\*?|split|eqnarray\*?)\}([\s\S]*?)\\end\{\1\}/g;
 function underbraceLabels(tex) {
@@ -283,6 +284,15 @@ function underbraceLabels(tex) {
   }
   for (const i of at.reverse()) tex = `${tex.slice(0, i)}_${tex.slice(i)}`;
   return tex;
+}
+// `\\{F\\}` -> `\{F\}`: a group right after a row break that ends in another one isn't a group.
+function singleEscapes(tex) {
+  const drop = [];
+  for (const m of tex.matchAll(/\\[^]/g)) {
+    const i = m.index + 2, z = m[0] === '\\\\' && tex[i] === '{' ? groupEnd(tex, i) : -1;
+    if (z > 0 && tex[z - 2] === '\\') drop.push(m.index, z - 3);
+  }
+  return drop.length ? tex.split('').filter((_, i) => !drop.includes(i)).join('') : tex;
 }
 const escapeDelims = (tex) => tex.replace(/(\\(?:left|right|middle)\s*)([{}])/g, '$1\\$2')
   .replace(/(\\[bB]igg?[lrm]?\s*)(\{(?!\s*(?:\\[a-zA-Z]+|\\?[^\s{}])\s*\})|\})/g, '$1\\$2'); // `\big{(}` is valid
@@ -347,7 +357,8 @@ function markBraces(rows, fgAt) {
         open.push({ y, i, arg, fg });
       } else if (ch === '}' && open.length) {
         const o = open.pop();
-        if (!o.arg) pairs.push([o, { y, i, fg: fgAt(y, i) }]);
+        // After `\\` nothing was concealed: see singleEscapes
+        if (!o.arg && !rows[o.y].text.endsWith('\\\\', o.i)) pairs.push([o, { y, i, fg: fgAt(y, i) }]);
       }
     }
   });
@@ -371,7 +382,7 @@ function reopen(tex) {
   }
   return head + tex;
 }
-const unstrip = (tex) => underbraceLabels(escapeSets(escapeDelims(tex.replaceAll(OPEN, '\\{').replaceAll(CLOSE, '\\}')))
+const unstrip = (tex) => underbraceLabels(escapeSets(escapeDelims(singleEscapes(tex.replaceAll(OPEN, '\\{').replaceAll(CLOSE, '\\}'))))
   .replace(/(\\[a-zA-Z]+|\bO)!/g, '$1\\!')
   .replace(/(?<!\\),(?=\\(?:times|cdot)(?![a-zA-Z]))|(?<=\\(?:times|cdot)),/g, '\\,')
   .replace(ROWS_ENV, (m, env, body) => m.replace(body, () => body.replace(/(?<!\\)\\(?=\s|$)/g, '\\\\'))));

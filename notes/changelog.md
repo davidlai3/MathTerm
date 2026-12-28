@@ -2,6 +2,13 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-28: `\\{F\\}` in nvim's insert mode
+- User report: `${A, B, C} \rightarrow {D, E} \rightarrow \\{F\\}$` looked right in normal mode but not in insert mode. nvim
+  conceals one of the two backslashes in normal mode (`\{F\}`); insert mode shows both, and `\\` is a line break in LaTeX.
+- A group right after `\\` that also ends in `\\` is now read as `\{..\}` (`singleEscapes`): as line breaks it makes no sense,
+  and markdown that eats one backslash (GitHub's `$..$`) needs it written that way. Colors no longer mark such braces.
+- Verified on nvim 0.12 screens in tmux with the user's config: both modes give the same LaTeX. Not yet looked at in the app.
+
 ## 2026-12-27: images don't flicker under smear-cursor.nvim, and can be centered
 - User report: moving the cursor past an image flickered it. smear-cursor draws its trail as block characters in 1x1
   floating windows, over the markers (mostly the `[` in the first column), and a row with a damaged marker isn't drawn. Now

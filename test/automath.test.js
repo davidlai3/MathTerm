@@ -280,6 +280,19 @@ test('unstrip puts back the backslash of \{ and \}', () => {
     '{x}', '{\\bf a, b}', '{f(a, b)}', '\\begin{array}{c|c}a, b\\end{array}', '{\\displaystyle a, b}']) assert.equal(u(t), t);
 });
 
+// `\\{F\\}` is how markdown that eats one backslash wants `\{F\}` written: nvim shows it that way in normal mode, and both
+// backslashes in insert mode.
+test('doubled backslashes on a pair of braces are one', async () => {
+  const u = setup().g('unstrip');
+  assert.equal(u('{A, B}  \\rightarrow  \\\\{F\\\\}'), '\\{A, B\\}  \\rightarrow  \\{F\\}');
+  assert.equal(u('\\\\{ \\\\{a\\\\}, x_{n} \\\\}'), '\\{ \\{a\\}, x_{n} \\}');
+  assert.equal(u('\\left\\\\{ x \\right\\\\}'), '\\left\\{ x \\right\\}');
+  for (const t of ['a \\\\{b} c', 'a \\\\\\{b\\}', '\\\\{a', '\\substack{a\\\\b\\\\}', '\\begin{matrix}a\\\\{b}\\\\c\\end{matrix}']) assert.equal(u(t), t);
+  const math = '\x1b[38;2;137;180;250m', br = '\x1b[38;2;147;153;178m';
+  const f = await setup().screen([`${math}$x_${br}{${math}n${br}}${math}$`, '', `${math}$a \\\\{F\\\\}$\x1b[0m`]);
+  assert.deepEqual(texs(f), ['x_{n}', 'a \\{F\\}']);
+});
+
 // nvim in normal mode conceals the backslash of `\{` in markdown. With treesitter, grouping braces have the bracket
 // color and the concealed ones the math's, as captured from nvim 0.12 (catppuccin).
 test('concealed \\{ is told from grouping by its color', async () => {
