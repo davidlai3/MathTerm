@@ -9,7 +9,7 @@ npm install        # also copies vendor files into ui/
 npm start          # tauri dev: build + run
 npm run app        # release .app, installed to /Applications (macOS only; Linux: npx tauri build --bundles deb)
 npm run shot       # launch, `cat demo.md`, screenshot just the window to shot.png, quit
-npm run shot:docs  # nvim on demo.md at 900x700, saved as docs/nvim.png for the README
+npm run demo       # record docs/demo.gif, docs/nvim.png and docs/claude-code.png for the README (macOS, needs uv)
 npm run shot:code  # nvim on demo.py at 900x700, saved as docs/code.png for the README
 npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
 ```
@@ -29,6 +29,10 @@ npm test           # auto-detect + OSC 52 tests (test/, headless xterm)
 - Earlier "missing" and "prompt only" shots were two races: INIT was typed before zsh finished starting
   (it sometimes dropped the Enter), and a fixed shot delay could beat `sleep N; <command>`. Fixed with the 1.5s
   INIT delay and the `.ready` signal.
+- README demo: `docs/demo/record.py` runs the release build with a scene (nvim on `knapsack.cpp`, Claude Code, ...) in place of
+  the shell, takes one window screenshot per step, and sets the GIF's timing itself. `uv run docs/demo/record.py paper`
+  retakes one scene and reuses the others' frames (`docs/demo/frames/`, gitignored). The window has to be on an unlocked
+  screen, but may be covered. The claude scene asks one real question, so check its formulas after a retake.
 - Gotcha: don't name a top-level `const` after a `window` property (`status`, `name`, ...). WebKit throws a
   SyntaxError and the whole script, and so the terminal, never runs.
 - Gotcha: xterm sets an inline `display: block` on decoration elements, so CSS `display: flex` on them is

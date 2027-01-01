@@ -2,6 +2,15 @@
 
 New entries go above the latest release marker; everything below a marker shipped in that release.
 
+## 2026-12-31: new README and demo
+- User request: a better demo, for people whose programming involves math. Design: `docs/superpowers/specs/2026-12-31-readme-demo-design.md`.
+- `docs/demo.gif` replaces the 70 s video: math in code comments first, then editing, Python, Claude Code, and a paper with
+  its PDF. `npm run demo` records it again, along with `docs/nvim.png` (showed a removed table) and `docs/claude-code.png`
+  (showed a wrong formula). It replaces `npm run shot:docs`.
+- The README leads with what it's for, then install; how it works comes after.
+- Found on the way: `\ ` (a control space) inside `cases` or a matrix is read as a row break. Deliberate (`unstrip` can't tell it
+  from a stripped `\\`), but it splits a row when it was meant as a space; `\;` is fine.
+
 ## 2026-12-28: `\\{F\\}` in nvim's insert mode
 - User report: `${A, B, C} \rightarrow {D, E} \rightarrow \\{F\\}$` looked right in normal mode but not in insert mode. nvim
   conceals one of the two backslashes in normal mode (`\{F\}`); insert mode shows both, and `\\` is a line break in LaTeX.
