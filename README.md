@@ -1,53 +1,24 @@
 # mathterm
 
-A terminal that typesets LaTeX. Any `$...$` that shows up on screen is rendered with KaTeX as real
-vector text, the same way Obsidian or a browser shows it. That includes `cat` output, Claude Code's
-replies, and the file you're editing in nvim. No plugins, and no cooperation from the program.
+**A terminal that typesets the math in your code.** Write LaTeX in a comment, and mathterm shows the formula right next to
+the code that implements it. It works with the terminal editor and shell you already use (nvim, vim, tmux, zsh...): no
+plugins, nothing to configure.
 
-https://github.com/user-attachments/assets/fc305b93-685c-445c-b600-f4ab60ab0228
+![Demo: LaTeX in a C++ comment is typeset in place, edited in nvim, and typeset again. Then Python comments, a Claude Code reply, and a LaTeX paper next to its PDF.](docs/demo.gif)
 
-![Claude Code explaining the Riemann hypothesis in mathterm: inline and display math typeset in its replies](docs/claude-code.png)
+## What you get
 
-## How it works
+- **Readable formulas in any language.** `$...$` and `$$...$$` in C++, Python or Markdown become real vector text (KaTeX), in
+  your comment color.
+- **Live editing.** Put the cursor on a formula and you get its LaTeX back. Move away and it's typeset again.
+- **Every program, not just your editor.** `cat`, `less`, `git diff`, Claude Code's replies, inside tmux too.
+- **PDFs next to the source.** `mathterm-pdf paper.pdf` opens one in a pane and reloads it when it's rebuilt. [More](#pdfs-in-tmux)
+- **Images in your notes,** shown below their links in nvim. [More](#images)
+- **Still plain text.** Your files aren't touched, and copying a formula gives you its LaTeX.
 
-mathterm is a normal terminal: xterm.js in a Tauri window, with your login shell in a pty. After every
-redraw it scans the visible text for `$...$`, `$$...$$`, `\(...\)` and `\[...\]`. It then lays typeset
-math over the cells where the source sits, in the source's own colors.
+![nvim editing a markdown file in mathterm: inline and display math typeset in place](docs/nvim.png)
 
-- **Editors:** the line under the cursor (or a `$$` block containing it) shows the raw LaTeX, so you can
-  edit it, like Obsidian's live preview. Line numbers and splits are handled.
-- **Room to breathe:** display math grows into the blank lines around it, which is how Claude Code and most
-  markdown lay out equations, so it renders at full size instead of being squeezed into one row.
-- **Few false positives:** `$5 and $10` stays text, code fences and `` `inline code` `` are skipped, and
-  anything KaTeX can't parse is left alone.
-- **No gaps:** math usually renders narrower than its LaTeX source, so the text after it is redrawn
-  flush against it.
-- **Copy works:** the cells still hold the source, so copying an equation gives you its LaTeX.
-
-![nvim editing a markdown file in mathterm: the math is typeset in place, the cursor line shows its source](docs/nvim.png)
-
-![A Python file in nvim: LaTeX in code comments is typeset in place, in the comment color](docs/code.png)
-
-Cmd-Shift-M (Ctrl-Shift-M on Linux) toggles detection.
-
-## PDFs in tmux
-
-`mathterm-pdf hw7.pdf` shows a PDF in the pane it runs in: a tmux split next to `nvim hw7.tex`, say,
-with `latexmk -pvc` rebuilding it. It reloads when the file changes and keeps your place. Scroll with the
-trackpad, or `j`/`k`, `space`/`b`, `g`/`G`, `+`/`-` while its pane is active; `q` closes it. mathterm puts it
-on the `PATH` of its shells (and of tmux servers started from them). Local files only. Fillable forms can be
-filled in: click a field, type, Esc to get back to the terminal, Cmd-S (Ctrl-Shift-S on Linux) to save over the file.
-
-## Images
-
-- **In your notes:** open a markdown file in nvim, and an image link on its own line (`![tree](img/tree.png)`) shows the
-  image below it, in tmux too. There's nothing to install or set up in nvim: mathterm asks it over the socket it
-  already has, and makes room with virtual lines, so the file isn't touched. The image updates when its file changes.
-  End the alt text with `|center` to center that image: `![tree|center](img/tree.png)`.
-- **In the shell:** `mathterm-img plot.png` prints one (`mathterm-img --center plot.png`: in the middle).
-- **Anywhere else** (`cat note.md`): Cmd-click an image link (Ctrl-click on Linux) to see it; Esc or a click closes it.
-
-PNG, JPEG, GIF, WebP and SVG; nvim 0.10 or newer. Local files only: images on the web aren't fetched, and it doesn't work over ssh.
+![Claude Code explaining in mathterm why merge sort takes n log n time, with its formulas typeset](docs/claude-code.png)
 
 ## Install
 
@@ -90,6 +61,43 @@ npx tauri build --bundles deb   # Linux: .deb in src-tauri/target/release/bundle
 ```
 
 `npm start` runs it from source instead (dev mode).
+
+## How it works
+
+mathterm is a normal terminal: xterm.js in a Tauri window, with your login shell in a pty. After every
+redraw it scans the visible text for `$...$`, `$$...$$`, `\(...\)` and `\[...\]`. It then lays typeset
+math over the cells where the source sits, in the source's own colors.
+
+- **Editors:** the line under the cursor (or a `$$` block containing it) shows the raw LaTeX, so you can
+  edit it, like Obsidian's live preview. Line numbers and splits are handled.
+- **Room to breathe:** display math grows into the blank lines around it, which is how Claude Code and most
+  markdown lay out equations, so it renders at full size instead of being squeezed into one row.
+- **Few false positives:** `$5 and $10` stays text, code fences and `` `inline code` `` are skipped, and
+  anything KaTeX can't parse is left alone.
+- **No gaps:** math usually renders narrower than its LaTeX source, so the text after it is redrawn
+  flush against it.
+- **Copy works:** the cells still hold the source, so copying an equation gives you its LaTeX.
+
+Cmd-Shift-M (Ctrl-Shift-M on Linux) toggles detection.
+
+## PDFs in tmux
+
+`mathterm-pdf hw7.pdf` shows a PDF in the pane it runs in: a tmux split next to `nvim hw7.tex`, say,
+with `latexmk -pvc` rebuilding it. It reloads when the file changes and keeps your place. Scroll with the
+trackpad, or `j`/`k`, `space`/`b`, `g`/`G`, `+`/`-` while its pane is active; `q` closes it. mathterm puts it
+on the `PATH` of its shells (and of tmux servers started from them). Local files only. Fillable forms can be
+filled in: click a field, type, Esc to get back to the terminal, Cmd-S (Ctrl-Shift-S on Linux) to save over the file.
+
+## Images
+
+- **In your notes:** open a markdown file in nvim, and an image link on its own line (`![tree](img/tree.png)`) shows the
+  image below it, in tmux too. There's nothing to install or set up in nvim: mathterm asks it over the socket it
+  already has, and makes room with virtual lines, so the file isn't touched. The image updates when its file changes.
+  End the alt text with `|center` to center that image: `![tree|center](img/tree.png)`.
+- **In the shell:** `mathterm-img plot.png` prints one (`mathterm-img --center plot.png`: in the middle).
+- **Anywhere else** (`cat note.md`): Cmd-click an image link (Ctrl-click on Linux) to see it; Esc or a click closes it.
+
+PNG, JPEG, GIF, WebP and SVG; nvim 0.10 or newer. Local files only: images on the web aren't fetched, and it doesn't work over ssh.
 
 ## Config
 
